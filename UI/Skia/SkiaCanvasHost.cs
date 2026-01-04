@@ -1,19 +1,41 @@
-﻿using RCS.Core.Map;
-using RCS.Core.Rcs.Messages;
+﻿using RCS.Core.Rcs.Messages;
 using RCS.Universal;
 using SkiaSharp.Views.Desktop;
-using System;
 using System.Collections.Generic;
 
 namespace RCS.UI.Skia
 {
     public class SkiaCanvasHost : SKControl
     {
-        public Map Map { get; set; }
         public IReadOnlyList<RobotWorldStateDto> Robots { get; set; }
         public CoordinateTransformer Transformer { get; set; }
 
         private readonly ISkiaSceneRenderer _renderer;
+
+        public SkiaSceneRenderer SceneRenderer { get; } = new SkiaSceneRenderer();
+
+        public RCS.Core.Map.Map Map { get; set; }
+
+        // 目标格子（Host -> Renderer）
+        public GridPosition? TargetCell
+        {
+            get => SceneRenderer.TargetCell;
+            set
+            {
+                SceneRenderer.TargetCell = value;
+                Invalidate();
+            }
+        }
+
+        public IReadOnlyList<GridPosition> PathCells
+        {
+            get => SceneRenderer.PathCells;
+            set
+            {
+                SceneRenderer.PathCells = value;
+                Invalidate();
+            }
+        }
 
         public SkiaCanvasHost()
         {
@@ -25,15 +47,10 @@ namespace RCS.UI.Skia
         {
             base.OnPaintSurface(e);
 
-            if (Map == null || Transformer == null)
+            if (Map == null || Robots == null || Transformer == null)
                 return;
 
-            _renderer.Render(
-                e.Surface.Canvas,
-                e.Info,
-                Map,
-                Robots ?? Array.Empty<RobotWorldStateDto>(),
-                Transformer);
+            SceneRenderer.Render(e.Surface.Canvas, e.Info, Map, Robots, Transformer);
         }
     }
 }

@@ -18,6 +18,7 @@ namespace RCS.Core.Robot
 
         /// <summary>当前正在执行的命令（从队列头取出）。</summary>
         private RobotCommand _current;
+        public RobotCommand CurrentCommand => _current;
 
         /// <summary>上一帧实际走的直线距离（米）。</summary>
         private double _lastDeltaDistance;
@@ -41,6 +42,21 @@ namespace RCS.Core.Robot
 
         /// <summary>线速度的上限（m/s），防止速度过大。</summary>
         public double MaxSpeed { get; set; } = 10.0;
+        public bool IsPaused { get; private set; }
+
+
+        public void Pause()
+        {
+            IsPaused = true;
+            CurrentSpeed = 0.0;
+            CurrentAcceleration = 0.0;
+        }
+
+        public void Resume(double acceleration)
+        {
+            IsPaused = false;
+            CurrentAcceleration = acceleration;
+        }
 
         /// <summary>
         /// 机器人当前是否在执行旋转命令。
@@ -88,12 +104,13 @@ namespace RCS.Core.Robot
         /// </summary>
         public void Update(double dt)
         {
-            // 每帧开始时清空本帧增量与完成命令计数
             _lastDeltaDistance = 0;
             _lastDeltaAngle = 0;
             _completedCommandsThisTick = 0;
 
-            // 若当前没有命令，则从队列中取一条
+            if (IsPaused)
+                return;
+
             if (_current == null)
             {
                 if (_queue.Count == 0)
@@ -102,10 +119,8 @@ namespace RCS.Core.Robot
                 _current = _queue.Dequeue();
             }
 
-            // 推进当前命令
             ExecuteCommandStep(_current, dt);
 
-            // 若本帧该命令完成，则记一次完成事件，并清空当前命令
             if (_current.IsCompleted)
             {
                 _completedCommandsThisTick++;
@@ -163,6 +178,8 @@ namespace RCS.Core.Robot
             }
             else if (cmd.Type == RobotCommandType.Rotate)
             {
+                // 旋转时不应保留线速度，否则转完会带着上一段直线速度继续跑
+                CurrentSpeed = 0;
                 // 旋转命令：支持正负角度（顺时针/逆时针）
                 double total = cmd.TargetAngle;   // 目标总角度
                 double done = cmd.ExecutedAngle;  // 已经转过的角度

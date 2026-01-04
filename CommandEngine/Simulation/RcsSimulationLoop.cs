@@ -3,13 +3,17 @@ using System.Threading;
 
 namespace RCS.Core.Rcs
 {
+    /// <summary>
+    /// 机器人控制系统（RCS）的仿真主循环。
+    /// </summary>
     public class RcsSimulationLoop : IDisposable
     {
         private readonly Rcs _rcs;
         private readonly Thread _thread;
-        private bool _running = true;
 
-        // 目标仿真周期：10ms ≈ 100Hz
+        private volatile bool _running = true;
+        private volatile bool _paused;
+
         private const int SimulationIntervalMs = 10;
 
         public RcsSimulationLoop(Rcs rcs)
@@ -23,18 +27,36 @@ namespace RCS.Core.Rcs
             _thread.Start();
         }
 
+        public void Pause()
+        {
+            _paused = true;
+        }
+
+        public void Resume()
+        {
+            _paused = false;
+        }
+
         private void Run()
         {
             var last = DateTime.Now;
+
             while (_running)
             {
+                if (_paused)
+                {
+                    // 暂停时不推进仿真时间；重置 last，避免恢复后 dt 暴涨
+                    last = DateTime.Now;
+                    Thread.Sleep(SimulationIntervalMs);
+                    continue;
+                }
+
                 var now = DateTime.Now;
                 double dt = (now - last).TotalSeconds;
                 last = now;
 
-                _rcs.Update(dt);              // 推进仿真 dt 秒
+                _rcs.Update(dt);
 
-                // 睡眠一小会儿，目标约 100 次/秒
                 Thread.Sleep(SimulationIntervalMs);
             }
         }

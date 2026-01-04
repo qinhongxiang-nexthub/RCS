@@ -7,10 +7,12 @@
     /// </summary>
     public enum RcsTaskType
     {
-        None,
-        Serpentine,
-        AutoPathFinding
-        // 以后可以继续扩展
+        None = 0,
+        Serpentine = 1,
+
+        // 新增两种自动寻路任务
+        DijkstraPathFinding = 2,
+        AStarPathFinding = 3
     }
 
     /// <summary>
@@ -47,6 +49,8 @@
         /// 任务进度百分比，0~100 之间。
         /// UI 上会用这个值来显示“蛇形任务进度 x%”。
         /// </summary>
+        /// 
+
         public double ProgressPercent =>
             TotalCommands > 0 ? (CompletedCommands * 100.0 / TotalCommands) : 0;
     }

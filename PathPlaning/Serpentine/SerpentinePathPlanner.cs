@@ -3,7 +3,7 @@ using RCS.Universal;
 using System;
 using System.Collections.Generic;
 
-namespace RCS.Core.Rcs
+namespace RCS.Core.PathPlaning
 {
     /// <summary>
     /// 蛇形路径规划器。
@@ -40,52 +40,56 @@ namespace RCS.Core.Rcs
         ///
         /// 返回值是一个按顺序排列的 GridPosition 列表。
         /// </summary>
-        private List<GridPosition> GenerateSerpentineGridPath(
+        // 逐行段 waypoint 生成（高效）
+
+        private List<WorldPosition> GenerateSerpentineWaypointsByRowSegments(
             int startRow, int startCol,
-            int endRow, int endCol)
+            int endRow, int endCol,
+            double cellSizeMeters,
+            bool firstRowLeftToRight)
         {
-            var path = new List<GridPosition>();
+            var result = new List<WorldPosition>();
 
-            int cols = _map.Cols;                  // 地图总列数，用于扫描整行
-            int rowStep = startRow <= endRow ? 1 : -1; // 行的前进方向：从上到下（+1）或从下到上（-1）
-            int row = startRow;                    // 当前处理的行
+            int rows = _map.Rows;
+            int cols = _map.Cols;
 
-            // 标记当前行是“从左往右扫”还是“从右往左扫”
-            bool leftToRight = startCol <= endCol;
+            int rowStep = startRow <= endRow ? 1 : -1;
+            int row = startRow;
+            bool leftToRight = firstRowLeftToRight;
 
             while (true)
             {
-                if (leftToRight)
-                {
-                    // 当前行从左往右：
-                    // - 如果是起始行，则从 startCol 开始
-                    // - 如果是终止行，则只到 endCol 为止
-                    // - 其它中间行，从 0 扫到 cols-1
-                    int cStart = (row == startRow) ? startCol : 0;
-                    int cEnd = (row == endRow) ? endCol : (cols - 1);
+                bool isEndRow = row == endRow;
 
-                    for (int c = cStart; c <= cEnd; c++)
-                        path.Add(new GridPosition(row, c));
-                }
-                else
-                {
-                    // 当前行从右往左：
-                    int cStart = (row == startRow) ? startCol : (cols - 1);
-                    int cEnd = (row == endRow) ? endCol : 0;
+                // 每行要扫到的“行尾列”
+                // - 非终止行：扫到边界 0 / cols-1
+                // - 终止行：扫到 endCol
+                int rowEndCol = isEndRow
+                    ? endCol
+                    : (leftToRight ? cols - 1 : 0);
 
-                    for (int c = cStart; c >= cEnd; c--)
-                        path.Add(new GridPosition(row, c));
+                // 起始行：如果当前位置不在该行尾，才加“扫到行尾”
+                // （如果已经贴在行尾附近，避免生成无意义短命令）
+                if (!(row == startRow && startCol == rowEndCol))
+                {
+                    result.Add(GridCenterToWorld(row, rowEndCol, cellSizeMeters));
                 }
 
-                // 如果已经到达终止行，则结束循环
-                if (row == endRow) break;
+                if (isEndRow)
+                    break;
 
-                // 前进到下一行，并翻转扫描方向（实现“折返蛇形”）
-                row += rowStep;
+                // 下移 1 行：列保持在 rowEndCol（你要求：碰左右边界，下移 1 格继续扫）
+                int nextRow = row + rowStep;
+                nextRow = Math.Max(0, Math.Min(rows - 1, nextRow));
+
+                result.Add(GridCenterToWorld(nextRow, rowEndCol, cellSizeMeters));
+
+                // 进入下一行，方向翻转形成蛇形
+                row = nextRow;
                 leftToRight = !leftToRight;
             }
 
-            return path;
+            return result;
         }
 
         #endregion
@@ -96,22 +100,14 @@ namespace RCS.Core.Rcs
         /// 将网格路径转换为世界坐标路径。
         /// 约定：每个网格中心的世界坐标为：
         ///   X = (Col + 0.5) * cellSizeMeters
-        ///   Y = (Row + 0.5) * cellSizeMeters
-        ///
-        /// 这里的 theta 先不考虑方向，统一设为 0，由后续指令生成阶段决定具体朝向。
+        ///   Y = (Row + 0.5) * cellSizeMeters 
         /// </summary>
-        private List<WorldPosition> GridPathToWorldPath(List<GridPosition> gridPath, double cellSizeMeters)
+
+        private static WorldPosition GridCenterToWorld(int row, int col, double cellSizeMeters)
         {
-            var result = new List<WorldPosition>(gridPath.Count);
-
-            foreach (var g in gridPath)
-            {
-                double x = (g.Col + 0.5) * cellSizeMeters;
-                double y = (g.Row + 0.5) * cellSizeMeters;
-                result.Add(new WorldPosition(x, y, 0.0)); // theta 先设 0
-            }
-
-            return result;
+            double x = (col + 0.5) * cellSizeMeters;
+            double y = (row + 0.5) * cellSizeMeters;
+            return new WorldPosition(x, y, 0.0);
         }
 
         #endregion
@@ -128,6 +124,8 @@ namespace RCS.Core.Rcs
         /// 该方法只负责命令的“几何”部分，不直接操作世界坐标更新。
         /// 最终通过 out totalCommands 返回本次一共入队了多少条命令（旋转 + 直线）。
         /// </summary>
+        // 命令生成（Rotate + MoveStraight）
+
         private void EnqueuePathAsCommands(
             Robot.Robot robot,
             WorldPosition startPose,
@@ -136,73 +134,61 @@ namespace RCS.Core.Rcs
             double rotateSpeed,
             out int totalCommands)
         {
-            // 从当前 Pose 出发（这是 Rcs 传进来的实际世界姿态）
-            var pose = startPose;
-            double xNow = pose.X;
-            double yNow = pose.Y;
-            double thetaNow = NormalizeAngle(pose.Theta); // 归一化角度到 [-PI, PI]
+            double xNow = startPose.X;
+            double yNow = startPose.Y;
+            double thetaNow = NormalizeAngle(startPose.Theta);
 
-            int count = 0; // 统计本次生成的命令数量
+            int count = 0;
 
-            foreach (var wp in waypoints)
+            for (int i = 0; i < waypoints.Count; i++)
             {
+                var wp = waypoints[i];
+
                 double tx = wp.X;
                 double ty = wp.Y;
 
-                // 从当前点指向目标点的向量
                 double dx = tx - xNow;
                 double dy = ty - yNow;
 
-                // 到目标点的直线距离
                 double dist = Math.Sqrt(dx * dx + dy * dy);
                 if (dist < 1e-5)
                 {
-                    // 如果距离非常小，认为已经在该点附近，直接跳过
                     xNow = tx;
                     yNow = ty;
                     continue;
                 }
 
-                // 目标朝向（数学坐标系：右为 0，逆时针为正）
-                // 注意：这里使用 Atan2(-dy, dx)，是因为世界坐标中 Y 轴是“向下为正”，
-                // 为了与数学坐标（向上为正）对齐，需要做个符号翻转。
+                // 注意：世界坐标 Y 向下为正，为了与数学角一致，dy 取反
                 double targetHeading = Math.Atan2(-dy, dx);
-
-                // 从当前朝向到目标朝向的最短角度差（[-PI, PI]）
                 double deltaTheta = ShortestAngleDiff(thetaNow, targetHeading);
 
-                // 1. 转向到目标朝向（如果角度差足够大）
-                if (Math.Abs(deltaTheta) > 1e-3) // 阈值避免无意义的小抖动
+                if (Math.Abs(deltaTheta) > 1e-3)
                 {
                     robot.EnqueueCommand(new RobotCommand
                     {
                         Type = RobotCommandType.Rotate,
-                        TargetAngle = deltaTheta,  // 旋转 deltaTheta 弧度（正逆时针、负顺时针）
+                        TargetAngle = deltaTheta,
                         Speed = rotateSpeed
                     });
-                    count++;   // 记录一条旋转命令
+                    count++;
 
-                    // 更新当前朝向
                     thetaNow = NormalizeAngle(thetaNow + deltaTheta);
                 }
 
-                // 2. 沿当前朝向直线前进 dist 距离，直到到达 waypoint
                 robot.EnqueueCommand(new RobotCommand
                 {
                     Type = RobotCommandType.MoveStraight,
                     TargetDistance = dist,
                     Speed = moveSpeed,
-                    UseAcceleration = true   // 是否用加速度：可根据业务需要调整
+                    UseAcceleration = true
                 });
-                count++;       // 记录一条直线命令
+                count++;
 
-                // 更新“当前位置”和“当前朝向”，为下一次迭代做准备
                 xNow = tx;
                 yNow = ty;
                 thetaNow = targetHeading;
             }
 
-            // 将本次生成的命令总数通过 out 返回给调用者（Rcs 用来设置 TotalCommands）
             totalCommands = count;
         }
 
@@ -229,28 +215,45 @@ namespace RCS.Core.Rcs
         ///   - totalCommands：本次蛇形任务一共入队了多少条命令（给任务进度用）
         /// </summary>
         public void PlanSerpentineAndEnqueue(
-            Robot.Robot robot,
-            WorldPosition currentPose,
-            int startRow, int startCol,
-            int endRow, int endCol,
-            double cellSizeMeters,
-            double moveSpeed,
-            double rotateSpeed,
-            out int totalCommands)
+        Robot.Robot robot,
+        WorldPosition currentPose,
+        int startRow, int startCol,
+        int endRow, int endCol,
+        double cellSizeMeters,
+        double moveSpeed,
+        double rotateSpeed,
+        out int totalCommands)
         {
-            // 1. 根据网格范围生成蛇形网格路径（GridPosition 列表）
-            var gridPath = GenerateSerpentineGridPath(startRow, startCol, endRow, endCol);
+            // 第一行方向：由当前朝向决定（面向“右半平面”则先向右扫，否则先向左扫）
+            bool leftToRight = IsFacingRightHalfPlane(currentPose.Theta);
 
-            // 2. 将网格路径转换为世界坐标路径（Waypoints）
-            var worldPath = GridPathToWorldPath(gridPath, cellSizeMeters);
+            // 生成更少、更长的 waypoints：行尾 + 下移点（下移 1 格）
+            var worldPath = GenerateSerpentineWaypointsByRowSegments(
+                startRow, startCol,
+                endRow, endCol,
+                cellSizeMeters,
+                leftToRight);
 
-            // 3. 从 currentPose 出发，逐段生成转向 + 直线命令，并统计总命令数
             EnqueuePathAsCommands(robot, currentPose, worldPath, moveSpeed, rotateSpeed, out totalCommands);
         }
+
 
         #endregion
 
         #region 5. 角度工具函数
+        /// <summary>
+        /// 判定是否面向“右半平面”（即 x 方向分量为正）。
+        /// 这样第一行优先向右扫，可减少初始不必要的转向。
+        ///
+        /// theta=0：向右 -> true
+        /// theta=±pi：向左 -> false
+        /// </summary>
+        private static bool IsFacingRightHalfPlane(double theta)
+        {
+            // 用 cos(theta) 判断 x 分量即可，避免受你的 Y 方向约定影响
+            theta = NormalizeAngle(theta);
+            return Math.Cos(theta) >= 0.0;
+        }
 
         /// <summary>
         /// 将任意角度归一化到 [-π, π] 区间，防止角度累积过大。

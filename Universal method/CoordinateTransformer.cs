@@ -1,4 +1,5 @@
 ﻿
+
 namespace RCS.Universal
 {
     public class CoordinateTransformer
@@ -43,7 +44,22 @@ namespace RCS.Universal
         {
             int col = (int)(world.X / CellSizeMeters);
             int row = (int)(world.Y / CellSizeMeters);
+
+
             return new GridPosition(row, col);
+        }
+
+        /// <summary>
+        /// 将屏幕坐标转换为世界坐标（米）。
+        /// </summary>
+        public void ScreenToWorld(double screenX, double screenY, out double worldX, out double worldY)
+        {
+            double totalScale = BaseScale * ViewScale;
+            var offsetX = BaseOffset.X + PanOffset.X;
+            var offsetY = BaseOffset.Y + PanOffset.Y;
+
+            worldX = (screenX - offsetX) / totalScale;
+            worldY = (screenY - offsetY) / totalScale;
         }
     }
 }
