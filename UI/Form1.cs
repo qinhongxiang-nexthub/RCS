@@ -11,7 +11,8 @@ namespace RCS
     public partial class Form1 : Form
     {
         private Map _map;
-        private Rcs _rcs;
+        private Rcs _rcs;          // RCS 核心对象
+        private Guid _robotId;     // 当前控制的机器人 Id
         private IRcsMessageBus _bus;
         private RcsSimulationLoop _simLoop;
         private CoordinateTransformer _transformer = new();
@@ -32,8 +33,8 @@ namespace RCS
             _map = new Map(30, 30);
             _bus = new InMemoryRcsMessageBus();
             _rcs = new Rcs(_map, _bus);
-
-            _rcs.AddRobot(new WorldPosition(0.275, 0.275, 0));
+            // 添加一个机器人，记录它的 Id 作为当前手动控制对象
+            _robotId = _rcs.AddRobot(new WorldPosition(0.275, 0.275, 0));
 
             skiaCanvas.Map = _map;
             skiaCanvas.Transformer = _transformer;
@@ -119,6 +120,64 @@ namespace RCS
             UpdateSpeedAndAccLabels();
         }
 
+        // 前进按钮：读取 txtForwardDistance，发 Forward 指令
+        private void btnManualForward_Click(object sender, EventArgs e)
+        {
+            if (!double.TryParse(txtForwardDistance.Text, out double distance) || distance <= 0)
+            {
+                MessageBox.Show("请输入合法的前进距离（米）");
+                return;
+            }
+
+            var cmd = new ManualCommandWithParam
+            {
+                Command = ManualCommand.Forward,
+                Value = distance // 米
+            };
+
+            _rcs.ManualControl(_robotId, cmd);
+        }
+
+        // 左转按钮：读取 txtTurnAngleDegrees，转成弧度，发 TurnLeft 指令
+        private void btnManualTurnLeft_Click(object sender, EventArgs e)
+        {
+            if (!double.TryParse(txtTurnAngleDegrees.Text, out double angleDeg) || angleDeg <= 0)
+            {
+                MessageBox.Show("请输入合法的转向角度（度）");
+                return;
+            }
+
+            double angleRad = angleDeg * Math.PI / 180.0;
+
+            var cmd = new ManualCommandWithParam
+            {
+                Command = ManualCommand.TurnLeft,
+                Value = angleRad
+            };
+
+            _rcs.ManualControl(_robotId, cmd);
+        }
+
+        // 右转按钮：同理
+        private void btnManualTurnRight_Click(object sender, EventArgs e)
+        {
+            if (!double.TryParse(txtTurnAngleDegrees.Text, out double angleDeg) || angleDeg <= 0)
+            {
+                MessageBox.Show("请输入合法的转向角度（度）");
+                return;
+            }
+
+            double angleRad = angleDeg * Math.PI / 180.0;
+
+            var cmd = new ManualCommandWithParam
+            {
+                Command = ManualCommand.TurnRight,
+                Value = angleRad
+            };
+
+            _rcs.ManualControl(_robotId, cmd);
+        }
+
 
 
         private void UpdateSpeedAndAccLabels()
@@ -155,7 +214,7 @@ namespace RCS
 
             // 2.不是显示增量，而是显示任务完成情况，就比如果在执行蛇形任务，可以显示“正在执行蛇形任务”，通过完成指令的数量来显示进度等。比如显示完成蛇形位移的百分比。如果后面还有其他任务也是一样的，比如自动寻路任务
             if (_rcs.TaskStatuses.TryGetValue(state.RobotId, out var taskStatus) &&
-    taskStatus.TaskType != RcsTaskType.None)
+            taskStatus.TaskType != RcsTaskType.None)
             {
                 string taskName = taskStatus.TaskType switch
                 {

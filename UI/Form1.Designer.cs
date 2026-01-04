@@ -21,7 +21,14 @@
         private System.Windows.Forms.Label lblPose;        // 显示坐标和朝向
         private System.Windows.Forms.Label lblStatus;    //
         private System.Windows.Forms.Button button1;
-
+        // 手动指令参数输入
+        private System.Windows.Forms.Label lblForwardDistance;
+        private System.Windows.Forms.TextBox txtForwardDistance;
+        private System.Windows.Forms.Label lblTurnAngle;
+        private System.Windows.Forms.TextBox txtTurnAngleDegrees;
+        private System.Windows.Forms.Button btnManualForward;
+        private System.Windows.Forms.Button btnManualTurnLeft;
+        private System.Windows.Forms.Button btnManualTurnRight;
         // 右侧绘图区域（Skia）
         private RCS.UI.Skia.SkiaCanvasHost skiaCanvas;
 
@@ -54,6 +61,13 @@
             this.lblAccValue = new System.Windows.Forms.Label();
             this.lblPose = new System.Windows.Forms.Label();
             this.lblStatus = new System.Windows.Forms.Label();
+            this.lblForwardDistance = new System.Windows.Forms.Label();
+            this.txtForwardDistance = new System.Windows.Forms.TextBox();
+            this.lblTurnAngle = new System.Windows.Forms.Label();
+            this.txtTurnAngleDegrees = new System.Windows.Forms.TextBox();
+            this.btnManualForward = new System.Windows.Forms.Button();
+            this.btnManualTurnLeft = new System.Windows.Forms.Button();
+            this.btnManualTurnRight = new System.Windows.Forms.Button();
             this.skiaCanvas = new RCS.UI.Skia.SkiaCanvasHost();
             this.panelControl.SuspendLayout();
             this.SuspendLayout();
@@ -76,6 +90,13 @@
             this.panelControl.Controls.Add(this.lblAccValue);
             this.panelControl.Controls.Add(this.lblPose);
             this.panelControl.Controls.Add(this.lblStatus);
+            this.panelControl.Controls.Add(this.btnManualTurnRight);
+            this.panelControl.Controls.Add(this.btnManualTurnLeft);
+            this.panelControl.Controls.Add(this.btnManualForward);
+            this.panelControl.Controls.Add(this.txtTurnAngleDegrees);
+            this.panelControl.Controls.Add(this.lblTurnAngle);
+            this.panelControl.Controls.Add(this.txtForwardDistance);
+            this.panelControl.Controls.Add(this.lblForwardDistance);
             this.panelControl.Dock = System.Windows.Forms.DockStyle.Left;
             this.panelControl.Location = new System.Drawing.Point(0, 0);
             this.panelControl.Name = "panelControl";
@@ -114,7 +135,7 @@
             // 
             // btnSpeedMinus
             // 
-            this.btnSpeedMinus.Location = new System.Drawing.Point(168, 94);
+            this.btnSpeedMinus.Location = new System.Drawing.Point(172, 94);
             this.btnSpeedMinus.Name = "btnSpeedMinus";
             this.btnSpeedMinus.Size = new System.Drawing.Size(30, 28);
             this.btnSpeedMinus.TabIndex = 2;
@@ -124,7 +145,7 @@
             // 
             // btnSpeedPlus
             // 
-            this.btnSpeedPlus.Location = new System.Drawing.Point(198, 94);
+            this.btnSpeedPlus.Location = new System.Drawing.Point(201, 94);
             this.btnSpeedPlus.Name = "btnSpeedPlus";
             this.btnSpeedPlus.Size = new System.Drawing.Size(30, 28);
             this.btnSpeedPlus.TabIndex = 3;
@@ -227,6 +248,70 @@
             this.lblStatus.TabIndex = 13;
             this.lblStatus.Text = "当前无任务";
             // 
+            // lblForwardDistance
+            // 
+            this.lblForwardDistance.AutoSize = true;
+            this.lblForwardDistance.Location = new System.Drawing.Point(20, 210);
+            this.lblForwardDistance.Name = "lblForwardDistance";
+            this.lblForwardDistance.Size = new System.Drawing.Size(107, 18);
+            this.lblForwardDistance.TabIndex = 15;
+            this.lblForwardDistance.Text = "前进距离(米)：";
+            // 
+            // txtForwardDistance
+            // 
+            this.txtForwardDistance.Location = new System.Drawing.Point(140, 207);
+            this.txtForwardDistance.Name = "txtForwardDistance";
+            this.txtForwardDistance.Size = new System.Drawing.Size(60, 28);
+            this.txtForwardDistance.TabIndex = 16;
+            this.txtForwardDistance.Text = "1.0"; // 默认 1 米
+                                                  // 
+                                                  // lblTurnAngle
+                                                  // 
+            this.lblTurnAngle.AutoSize = true;
+            this.lblTurnAngle.Location = new System.Drawing.Point(20, 245);
+            this.lblTurnAngle.Name = "lblTurnAngle";
+            this.lblTurnAngle.Size = new System.Drawing.Size(116, 18);
+            this.lblTurnAngle.TabIndex = 17;
+            this.lblTurnAngle.Text = "转向角度(度)：";
+            // 
+            // txtTurnAngleDegrees
+            // 
+            this.txtTurnAngleDegrees.Location = new System.Drawing.Point(140, 242);
+            this.txtTurnAngleDegrees.Name = "txtTurnAngleDegrees";
+            this.txtTurnAngleDegrees.Size = new System.Drawing.Size(60, 28);
+            this.txtTurnAngleDegrees.TabIndex = 18;
+            this.txtTurnAngleDegrees.Text = "90"; // 默认 90 度
+                                                  // 
+                                                  // btnManualForward
+                                                  // 
+            this.btnManualForward.Location = new System.Drawing.Point(220, 205);
+            this.btnManualForward.Name = "btnManualForward";
+            this.btnManualForward.Size = new System.Drawing.Size(80, 30);
+            this.btnManualForward.TabIndex = 19;
+            this.btnManualForward.Text = "前进";
+            this.btnManualForward.UseVisualStyleBackColor = true;
+            this.btnManualForward.Click += new System.EventHandler(this.btnManualForward_Click);
+            // 
+            // btnManualTurnLeft
+            // 
+            this.btnManualTurnLeft.Location = new System.Drawing.Point(220, 240);
+            this.btnManualTurnLeft.Name = "btnManualTurnLeft";
+            this.btnManualTurnLeft.Size = new System.Drawing.Size(40, 30);
+            this.btnManualTurnLeft.TabIndex = 20;
+            this.btnManualTurnLeft.Text = "左转";
+            this.btnManualTurnLeft.UseVisualStyleBackColor = true;
+            this.btnManualTurnLeft.Click += new System.EventHandler(this.btnManualTurnLeft_Click);
+            // 
+            // btnManualTurnRight
+            // 
+            this.btnManualTurnRight.Location = new System.Drawing.Point(260, 240);
+            this.btnManualTurnRight.Name = "btnManualTurnRight";
+            this.btnManualTurnRight.Size = new System.Drawing.Size(40, 30);
+            this.btnManualTurnRight.TabIndex = 21;
+            this.btnManualTurnRight.Text = "右转";
+            this.btnManualTurnRight.UseVisualStyleBackColor = true;
+            this.btnManualTurnRight.Click += new System.EventHandler(this.btnManualTurnRight_Click);
+            // 
             // skiaCanvas
             // 
             this.skiaCanvas.Dock = System.Windows.Forms.DockStyle.Fill;
@@ -248,15 +333,12 @@
             this.DoubleBuffered = true;
             this.KeyPreview = true;
             this.Name = "Form1";
-            this.Text = "RCS_2.01-秦鸿翔";
+            this.Text = "RCS_2.4.2-秦鸿翔";
             this.panelControl.ResumeLayout(false);
             this.panelControl.PerformLayout();
             this.ResumeLayout(false);
-
         }
 
         #endregion
-
-        
     }
 }

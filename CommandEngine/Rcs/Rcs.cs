@@ -82,17 +82,6 @@ namespace RCS.Core.Rcs
         private double _defaultSpeed = 1.5;         // 默认线速度 m/s
         private double _defaultAcceleration = 0.0;  // 默认线加速度 m/s^2
 
-        /// <summary>
-        /// 用于描述压缩后的“直线段”，目前未在此类中使用，
-        /// 预留给可能的路径压缩等处理。
-        /// </summary>
-        private class PathSegment
-        {
-            public double TargetX { get; set; }   // 段终点的 X
-            public double TargetY { get; set; }   // 段终点的 Y
-            public double Heading { get; set; }   // 段方向（弧度）
-            public double Distance { get; set; }  // 段长度（米）
-        }
 
         /// <summary>
         /// 记录每个机器人最近一次增量（RobotTickReport），
@@ -374,6 +363,7 @@ namespace RCS.Core.Rcs
         /// - Forward：向前走一段较长距离
         /// - TurnLeft / TurnRight：清空命令队列后旋转 90°
         /// </summary>
+        // ===== 手动控制（枚举版，原有） =====
         public void ManualControl(Guid robotId, ManualCommand cmd)
         {
             if (Mode != ControlMode.Manual)
@@ -382,54 +372,122 @@ namespace RCS.Core.Rcs
             if (!Robots.TryGetValue(robotId, out var robot))
                 return;
 
-            double moveSpeed = _defaultSpeed;         // m/s
-            double rotateSpeed = Math.PI / 2;         // rad/s，1 秒转 90°
+            double moveSpeed = _defaultSpeed;        // m/s
+            double rotateSpeed = Math.PI / 2;          // rad/s
 
-            // 每次按键，都用当前 Rcs 的加速度更新 Robot 的加速度
             robot.CurrentAcceleration = _defaultAcceleration;
 
             switch (cmd)
             {
                 case ManualCommand.Forward:
-                    // 一次性走很远，比如 10 米（可根据需要改成配置或更智能的值）
-                    double longDistance = 10.0;
-
-                    robot.CurrentAcceleration = _defaultAcceleration;
-                    robot.EnqueueCommand(new RobotCommand
                     {
-                        Type = RobotCommandType.MoveStraight,
-                        TargetDistance = longDistance,
-                        Speed = moveSpeed,
-                        UseAcceleration = true   // 若你只要匀速，可改为 false
-                    });
-                    break;
+                        double longDistance = 20.0;
+
+                        robot.EnqueueCommand(new RobotCommand
+                        {
+                            Type = RobotCommandType.MoveStraight,
+                            TargetDistance = longDistance,
+                            Speed = moveSpeed,
+                            UseAcceleration = true
+                        });
+                        break;
+                    }
 
                 case ManualCommand.TurnLeft:
-                    // 无论当前在执行位移还是旋转，都清空队列，打断
-                    robot.ClearCommands();
-
-                    // A：逆时针 90°
-                    robot.EnqueueCommand(new RobotCommand
                     {
-                        Type = RobotCommandType.Rotate,
-                        TargetAngle = +Math.PI / 2,
-                        Speed = rotateSpeed
-                    });
-                    break;
+                        robot.ClearCommands();
+                        robot.EnqueueCommand(new RobotCommand
+                        {
+                            Type = RobotCommandType.Rotate,
+                            TargetAngle = +Math.PI / 2,
+                            Speed = rotateSpeed
+                        });
+                        break;
+                    }
 
                 case ManualCommand.TurnRight:
-                    robot.ClearCommands();
-
-                    // D：顺时针 90°
-                    robot.EnqueueCommand(new RobotCommand
                     {
-                        Type = RobotCommandType.Rotate,
-                        TargetAngle = -Math.PI / 2,
-                        Speed = rotateSpeed
-                    });
-                    break;
+                        robot.ClearCommands();
+                        robot.EnqueueCommand(new RobotCommand
+                        {
+                            Type = RobotCommandType.Rotate,
+                            TargetAngle = -Math.PI / 2,
+                            Speed = rotateSpeed
+                        });
+                        break;
+                    }
             }
         }
+
+        // ===== 手动控制（指令 + 参数版，新加，用于任意角度/距离） =====
+        public void ManualControl(Guid robotId, ManualCommandWithParam cmd)
+        {
+            if (Mode != ControlMode.Manual)
+                return;
+
+            if (!Robots.TryGetValue(robotId, out var robot))
+                return;
+
+            double moveSpeed = _defaultSpeed;  // m/s
+            double rotateSpeed = Math.PI / 2;    // rad/s
+
+            robot.CurrentAcceleration = _defaultAcceleration;
+
+            switch (cmd.Command)
+            {
+                case ManualCommand.Forward:
+                    {
+                        double distance = cmd.Value;  // 米
+                        if (distance <= 0)
+                            return;
+
+                        robot.EnqueueCommand(new RobotCommand
+                        {
+                            Type = RobotCommandType.MoveStraight,
+                            TargetDistance = distance,
+                            Speed = moveSpeed,
+                            UseAcceleration = true
+                        });
+                        break;
+                    }
+
+                case ManualCommand.TurnLeft:
+                    {
+                        // 转向优先，打断当前动作
+                        robot.ClearCommands();
+
+                        double angle = Math.Abs(cmd.Value); // 弧度
+                        if (angle <= 0)
+                            return;
+
+                        robot.EnqueueCommand(new RobotCommand
+                        {
+                            Type = RobotCommandType.Rotate,
+                            TargetAngle = +angle,  // 左转为正
+                            Speed = rotateSpeed
+                        });
+                        break;
+                    }
+
+                case ManualCommand.TurnRight:
+                    {
+                        robot.ClearCommands();
+
+                        double angle = Math.Abs(cmd.Value); // 弧度
+                        if (angle <= 0)
+                            return;
+
+                        robot.EnqueueCommand(new RobotCommand
+                        {
+                            Type = RobotCommandType.Rotate,
+                            TargetAngle = -angle,  // 右转为负
+                            Speed = rotateSpeed
+                        });
+                        break;
+                    }
+            }
+        }
+
 
         /// <summary>
         /// 停止指定机器人：
@@ -455,7 +513,7 @@ namespace RCS.Core.Rcs
             CurrentTasks[robotId] = RcsTaskType.None; // 记录业务状态
         }
 
-        // ===== 蛇形移动（自动任务示例） =====
+        // ===== 蛇形移动 =====
 
         /// <summary>
         /// 为指定机器人规划并下发蛇形路径命令：
