@@ -43,7 +43,29 @@ namespace RCS.Core.Robot
         /// <summary>线速度的上限（m/s），防止速度过大。</summary>
         public double MaxSpeed { get; set; } = 10.0;
         public bool IsPaused { get; private set; }
+        public int PendingCommandCount => _queue.Count;
 
+        public double? CurrentCommandRemainingDistance
+        {
+            get
+            {
+                if (_current == null || _current.Type != RobotCommandType.MoveStraight)
+                    return null;
+
+                return Math.Max(0.0, _current.TargetDistance - _current.ExecutedDistance);
+            }
+        }
+
+        public double? CurrentCommandRemainingAngle
+        {
+            get
+            {
+                if (_current == null || _current.Type != RobotCommandType.Rotate)
+                    return null;
+
+                return _current.TargetAngle - _current.ExecutedAngle;
+            }
+        }
 
         public void Pause()
         {

@@ -481,6 +481,18 @@ namespace RCS
         /// <summary>
         /// 左（或右）侧机器人列表选中项改变：更新当前选中机器人 Id，并刷新右侧状态面板。
         /// </summary>
+        /// 
+        private static string GetRunStateText(RobotRunState state)
+        {
+            return state switch
+            {
+                RobotRunState.Idle => "空闲",
+                RobotRunState.Running => "运行中",
+                RobotRunState.Paused => "暂停",
+                RobotRunState.Error => "错误",
+                _ => state.ToString()
+            };
+        }
         private void LvRobotIds_SelectedIndexChanged(object sender, EventArgs e)
         {
             if (lvRobotIds.SelectedItems.Count == 0)
@@ -638,6 +650,13 @@ namespace RCS
                 UpsertRobotStatusRow("任务", taskName);
                 UpsertRobotStatusRow("进度", progressText);
                 UpsertRobotStatusRow("当前命令", cmdText);
+                UpsertRobotStatusRow("状态", GetRunStateText(state.State));
+                if (_simLoop != null)
+                {
+                    UpsertRobotStatusRow("频率 Hz", $"{_simLoop.TickHz:F1} Hz");
+                    UpsertRobotStatusRow("平均 dt", $"{_simLoop.AvgDtMs:F2} ms");
+                    UpsertRobotStatusRow("最大 dt", $"{_simLoop.MaxDtMs:F2} ms");
+                }
 
 
                 // 自适应列宽
@@ -1057,8 +1076,8 @@ namespace RCS
             // Space：急停
             if (key == Keys.Space && msg.Msg == WM_KEYDOWN)
             {
-                _simLoop?.Pause();
                 _rcs.PauseAllRobots();
+                _simLoop?.Pause();
                 return true;
             }
 

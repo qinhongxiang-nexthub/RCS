@@ -15,6 +15,16 @@ namespace RCS.Core.Rcs
         private volatile bool _paused;
 
         private const int SimulationIntervalMs = 10;
+        private readonly object _metricsLock = new();
+
+        private int _ticksInWindow;
+        private DateTime _windowStartUtc = DateTime.UtcNow;
+        private double _dtSumInWindow;
+        private double _dtMaxInWindow;
+
+        public double TickHz { get; private set; }
+        public double AvgDtMs { get; private set; }
+        public double MaxDtMs { get; private set; }
 
         public RcsSimulationLoop(Rcs rcs)
         {
@@ -55,9 +65,38 @@ namespace RCS.Core.Rcs
                 double dt = (now - last).TotalSeconds;
                 last = now;
 
+                UpdateMetrics(dt);
+
                 _rcs.Update(dt);
 
                 Thread.Sleep(SimulationIntervalMs);
+            }
+        }
+        private void UpdateMetrics(double dtSeconds)
+        {
+            // dt 可能为 0（系统调度粒度），按 0 统计即可
+            var nowUtc = DateTime.UtcNow;
+
+            lock (_metricsLock)
+            {
+                _ticksInWindow++;
+                _dtSumInWindow += dtSeconds;
+
+                if (dtSeconds > _dtMaxInWindow)
+                    _dtMaxInWindow = dtSeconds;
+
+                var elapsed = (nowUtc - _windowStartUtc).TotalSeconds;
+                if (elapsed >= 1.0)
+                {
+                    TickHz = _ticksInWindow / elapsed;
+                    AvgDtMs = _ticksInWindow > 0 ? (_dtSumInWindow / _ticksInWindow) * 1000.0 : 0.0;
+                    MaxDtMs = _dtMaxInWindow * 1000.0;
+
+                    _windowStartUtc = nowUtc;
+                    _ticksInWindow = 0;
+                    _dtSumInWindow = 0.0;
+                    _dtMaxInWindow = 0.0;
+                }
             }
         }
 
