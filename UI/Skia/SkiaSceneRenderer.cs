@@ -13,6 +13,7 @@ namespace RCS.UI.Skia
 
         /// <summary>要显示的路径（格子序列）。</summary>
         public IReadOnlyList<GridPosition> PathCells { get; set; }
+        public IReadOnlyDictionary<Guid, IReadOnlyList<GridPosition>> PathsByRobot { get; set; }
 
         public void Render(SKCanvas canvas, SKImageInfo info,
                            RCS.Core.Map.Map map,
@@ -22,21 +23,30 @@ namespace RCS.UI.Skia
             canvas.Clear(new SKColor(240, 240, 240));
 
             DrawGrid(canvas, map, transformer);
-
-            // 先画路径，再画机器人（路径在下面，机器人在上面）
-            DrawPath(canvas, transformer);
-
+            DrawPaths(canvas, transformer);
             DrawRobots(canvas, robots, transformer);
         }
 
-        private void DrawPath(SKCanvas canvas, CoordinateTransformer transformer)
+        private void DrawPaths(SKCanvas canvas, CoordinateTransformer transformer)
         {
-            if (PathCells == null || PathCells.Count < 2)
+            if (PathsByRobot != null && PathsByRobot.Count > 0)
+            {
+                foreach (var kv in PathsByRobot)
+                    DrawSinglePath(canvas, transformer, kv.Value, GetPathColor(kv.Key));
+                return;
+            }
+
+            DrawSinglePath(canvas, transformer, PathCells, new SKColor(135, 206, 250, 180));
+        }
+
+        private void DrawSinglePath(SKCanvas canvas, CoordinateTransformer transformer, IReadOnlyList<GridPosition> pathCells, SKColor color)
+        {
+            if (pathCells == null || pathCells.Count < 2)
                 return;
 
             using var paint = new SKPaint
             {
-                Color = new SKColor(135, 206, 250, 180), // 淡蓝色（可调 alpha）
+                Color = color,
                 StrokeWidth = 3,
                 IsAntialias = true,
                 Style = SKPaintStyle.Stroke
@@ -45,18 +55,27 @@ namespace RCS.UI.Skia
             using var path = new SKPath();
 
             // 折线点取“格子中心”的世界坐标
-            var firstWorld = transformer.GridToWorld(PathCells[0]);
+            var firstWorld = transformer.GridToWorld(pathCells[0]);
             var firstScreen = transformer.WorldToScreen(firstWorld);
             path.MoveTo(firstScreen.X, firstScreen.Y);
 
-            for (int i = 1; i < PathCells.Count; i++)
+            for (int i = 1; i < pathCells.Count; i++)
             {
-                var world = transformer.GridToWorld(PathCells[i]);
+                var world = transformer.GridToWorld(pathCells[i]);
                 var screen = transformer.WorldToScreen(world);
                 path.LineTo(screen.X, screen.Y);
             }
 
             canvas.DrawPath(path, paint);
+        }
+
+        private static SKColor GetPathColor(Guid id)
+        {
+            int hash = id.GetHashCode();
+            byte r = (byte)(80 + (hash & 0x7F));
+            byte g = (byte)(80 + ((hash >> 8) & 0x7F));
+            byte b = (byte)(80 + ((hash >> 16) & 0x7F));
+            return new SKColor(r, g, b, 180);
         }
 
         private void DrawGrid(SKCanvas canvas, RCS.Core.Map.Map map, CoordinateTransformer transformer)

@@ -1,6 +1,7 @@
 ﻿using RCS.Core.Rcs.Messages;
 using RCS.Universal;
 using SkiaSharp.Views.Desktop;
+using System;
 using System.Collections.Generic;
 
 namespace RCS.UI.Skia
@@ -33,6 +34,16 @@ namespace RCS.UI.Skia
             set
             {
                 SceneRenderer.PathCells = value;
+                Invalidate();
+            }
+        }
+
+        public IReadOnlyDictionary<Guid, IReadOnlyList<GridPosition>> PathsByRobot
+        {
+            get => SceneRenderer.PathsByRobot;
+            set
+            {
+                SceneRenderer.PathsByRobot = value;
                 Invalidate();
             }
         }

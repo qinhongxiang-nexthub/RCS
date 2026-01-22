@@ -78,6 +78,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="CommandEngine\Engine\TaskStatus.cs" />
+    <Compile Include="CommandEngine\Engine\TrafficController.cs" />
     <Compile Include="PathPlaning\AStar\AStarGridPathPlanner.cs" />
     <Compile Include="PathPlaning\Common\MinPriorityQueue.cs" />
     <Compile Include="PathPlaning\Dijkstra\DijkstraGridPathPlanner.cs" />

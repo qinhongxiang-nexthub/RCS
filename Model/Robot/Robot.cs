@@ -1,72 +1,75 @@
 ﻿using System;
-using System.Collections.Generic;
 
 namespace RCS.Core.Robot
 {
     /// <summary>
-    /// 代表一个机器人底层执行单元。
-    /// 内部维护命令队列，每次 Update(dt) 会推进当前命令一小步，
-    /// 并通过 GetTickReport() 返回本帧的位移/转向增量 + 完成的命令数量。
+    /// Robot：一个“可被流式下发命令”的机器人执行器
+    ///
+    /// 关键特性：
+    /// - 一次只执行一个命令（_current），不会排队（TryAcceptCommand 要求 _current == null）
+    /// - 支持两种命令：直线移动 MoveStraight、旋转 Rotate
+    /// - MoveStraight 支持“匀速模式”或“带加减速模式”
+    /// - Update(dt) 每帧推进执行进度，并记录本帧运动增量（距离/角度）
+    /// - 通过 GetTickReport() 上报本帧实际运动结果，用于外部更新世界位姿
     /// </summary>
     public class Robot
     {
-        /// <summary>机器人唯一标识。</summary>
+        /// <summary>机器人唯一ID</summary>
         public Guid Id { get; } = Guid.NewGuid();
 
-        /// <summary>等待执行的命令队列。</summary>
-        private readonly Queue<RobotCommand> _queue = new();
-
-        /// <summary>当前正在执行的命令（从队列头取出）。</summary>
-        private RobotCommand _current;
-        public RobotCommand CurrentCommand => _current;
-
-        /// <summary>上一帧实际走的直线距离（米）。</summary>
-        private double _lastDeltaDistance;
-
-        /// <summary>上一帧实际转动的角度（弧度）。</summary>
-        private double _lastDeltaAngle;
+        // =========================
+        // 1) 当前命令
+        // =========================
 
         /// <summary>
-        /// 本帧内完成了多少条命令。
-        /// - 每当 _current.IsCompleted 从 false 变为 true 时，这个值 +1。
-        /// - 在每帧 Update 开头被清零。
-        /// - Rcs.Update 使用这个值来更新任务进度。
+        /// 当前正在执行的命令（一次只允许有一个）
+        /// null 表示空闲，可以接收新的流式指令
         /// </summary>
+        private RobotCommand _current;
+
+        /// <summary>对外暴露当前命令（只读引用）</summary>
+        public RobotCommand CurrentCommand => _current;
+
+        // =========================
+        // 2) 本 tick 的执行增量
+        // =========================
+
+        /// <summary>本帧直线位移增量（米），由 Update(dt) 执行命令累加得到</summary>
+        private double _lastDeltaDistance;
+
+        /// <summary>本帧旋转角度增量（弧度），由 Update(dt) 执行命令累加得到</summary>
+        private double _lastDeltaAngle;
+
+        /// <summary>本帧完成了多少条命令（当前实现最多是1，因为一次只执行一个命令）</summary>
         private int _completedCommandsThisTick;
 
-        /// <summary>当前线速度（m/s）。用于 MoveStraight + 加速度模型。</summary>
+        // =========================
+        // 3) 运动学参数
+        // =========================
+
+        /// <summary>当前速度（用于带加速度的 MoveStraight）</summary>
         public double CurrentSpeed { get; set; } = 0.0;
 
-        /// <summary>当前线加速度（m/s^2）。由 Rcs 传入或 UI 调整。</summary>
+        /// <summary>当前加速度（用于带加速度的 MoveStraight）</summary>
         public double CurrentAcceleration { get; set; } = 0.0;
 
-        /// <summary>线速度的上限（m/s），防止速度过大。</summary>
-        public double MaxSpeed { get; set; } = 10.0;
+        /// <summary>允许的最大加速度（m/s^2）</summary>
+        public double MaxAcceleration { get; set; } = 1.0;
+
+        /// <summary>允许的最大速度（m/s）</summary>
+        public double MaxSpeed { get; set; } = 1.5;
+
+        /// <summary>允许的最大减速度（m/s^2），用于刹车距离估计</summary>
+        public double MaxDeceleration { get; set; } = 1.5;
+
+        // =========================
+        // 4) 暂停/恢复
+        // =========================
+
+        /// <summary>是否暂停：暂停时 Update(dt) 不推进命令，且速度/加速度清零</summary>
         public bool IsPaused { get; private set; }
-        public int PendingCommandCount => _queue.Count;
 
-        public double? CurrentCommandRemainingDistance
-        {
-            get
-            {
-                if (_current == null || _current.Type != RobotCommandType.MoveStraight)
-                    return null;
-
-                return Math.Max(0.0, _current.TargetDistance - _current.ExecutedDistance);
-            }
-        }
-
-        public double? CurrentCommandRemainingAngle
-        {
-            get
-            {
-                if (_current == null || _current.Type != RobotCommandType.Rotate)
-                    return null;
-
-                return _current.TargetAngle - _current.ExecutedAngle;
-            }
-        }
-
+        /// <summary>暂停机器人：立刻停下（速度、加速度归零）</summary>
         public void Pause()
         {
             IsPaused = true;
@@ -74,75 +77,133 @@ namespace RCS.Core.Robot
             CurrentAcceleration = 0.0;
         }
 
+        /// <summary>
+        /// 恢复机器人：允许继续执行后续 Update(dt)
+        /// acceleration：恢复后使用的加速度（外部决定）
+        /// </summary>
         public void Resume(double acceleration)
         {
             IsPaused = false;
             CurrentAcceleration = acceleration;
         }
 
+        // =========================
+        // 5) 查询状态
+        // =========================
+
+        /// <summary>是否正在执行旋转命令（且未完成）</summary>
+        public bool IsRotating =>
+            _current != null &&
+            _current.Type == RobotCommandType.Rotate &&
+            !_current.IsCompleted;
+
         /// <summary>
-        /// 机器人当前是否在执行旋转命令。
-        /// - 主要给 UI 或高层逻辑判断使用。
+        /// 是否“空闲可接收流式指令”
+        /// 这里定义为：没有当前命令
         /// </summary>
-        public bool IsRotating
+        public bool IsIdleForStreaming => _current == null;
+
+        // =========================
+        // 6) 命令接收（流式）
+        // =========================
+
+        /// <summary>
+        /// 尝试接收新命令（流式模式）：
+        /// - 若当前不空闲（_current != null），拒绝
+        /// - 若 cmd 为 null，拒绝
+        /// - 接收前会补齐 MoveStraight 的加速度参数（如果需要）
+        /// </summary>
+        public bool TryAcceptCommand(RobotCommand cmd)
         {
-            get
-            {
-                return _current != null &&
-                       _current.Type == RobotCommandType.Rotate &&
-                       !_current.IsCompleted;
-            }
+            // 一次只允许一个命令：保证“流式单命令模型”
+            if (_current != null || cmd == null)
+                return false;
+
+            // 如果是带加速度移动，但当前加速度为0，则补一个默认值
+            EnsureAccelerationForMove(cmd);
+
+            _current = cmd;
+            return true;
         }
 
         /// <summary>
-        /// 向队列追加一条机器人命令。
-        /// 命令由 Rcs（手动控制或自动规划）创建并下发。
+        /// 强制设置当前命令：
+        /// - 不要求 _current 为 null（可打断/覆盖）
+        /// - 会清理本帧增量与完成计数
+        /// 适用于紧急制动/急转等强制行为
+        /// </summary>
+        public void ForceCommand(RobotCommand cmd)
+        {
+            EnsureAccelerationForMove(cmd);
+
+            _current = cmd;
+            _lastDeltaDistance = 0;
+            _lastDeltaAngle = 0;
+            _completedCommandsThisTick = 0;
+        }
+
+        /// <summary>
+        /// 若命令是 MoveStraight 且 UseAcceleration=true：
+        /// - 如果 CurrentAcceleration 太小（接近0），给一个默认加速度
+        /// 这样能避免“加速度模式下速度永远起不来，机器人不动”的情况。
+        /// </summary>
+        private void EnsureAccelerationForMove(RobotCommand cmd)
+        {
+            if (cmd.Type != RobotCommandType.MoveStraight || !cmd.UseAcceleration)
+                return;
+
+            // 已有加速度就不改
+            if (CurrentAcceleration > 1e-6)
+                return;
+
+            // 默认给 0.5（但不超过 MaxAcceleration）
+            CurrentAcceleration = Math.Min(0.5, MaxAcceleration);
+        }
+
+        /// <summary>
+        /// 兼容旧调用：名字叫 Enqueue，但其实不会排队
+        /// 仍然遵循 TryAcceptCommand 的规则：只有空闲才能接收
         /// </summary>
         public void EnqueueCommand(RobotCommand cmd)
         {
-            _queue.Enqueue(cmd);
+            TryAcceptCommand(cmd);
         }
 
         /// <summary>
-        /// 清空命令队列并重置状态。
-        /// - 停止当前命令
-        /// - 清除上一帧增量和本帧完成命令数
-        /// 通常在 StopRobot 或 模式切换时调用。
+        /// 清空当前命令，并清理本帧增量与完成计数
         /// </summary>
         public void ClearCommands()
         {
-            _queue.Clear();
             _current = null;
             _lastDeltaDistance = 0;
             _lastDeltaAngle = 0;
             _completedCommandsThisTick = 0;
         }
 
+        // =========================
+        // 7) 每帧推进
+        // =========================
+
         /// <summary>
-        /// 推进机器人内部状态 dt 秒：
-        /// - 如果没有当前命令，且队列不为空，就取队列头作为当前命令。
-        /// - 执行一步命令（ExecuteCommandStep）。
-        /// - 若命令完成，则记录本帧完成命令数 +1。
+        /// 每帧推进机器人执行（dt为本帧时间）
+        /// - 如果暂停或没有命令，什么都不做
+        /// - 否则执行一步 ExecuteCommandStep
+        /// - 若命令完成，则本帧完成计数+1，并将_current置空（变为空闲）
         /// </summary>
         public void Update(double dt)
         {
+            // 每帧开始先清零“本帧增量”
             _lastDeltaDistance = 0;
             _lastDeltaAngle = 0;
             _completedCommandsThisTick = 0;
 
-            if (IsPaused)
+            if (IsPaused || _current == null)
                 return;
 
-            if (_current == null)
-            {
-                if (_queue.Count == 0)
-                    return;
-
-                _current = _queue.Dequeue();
-            }
-
+            // 推进当前命令执行
             ExecuteCommandStep(_current, dt);
 
+            // 若完成则清空当前命令（空闲）
             if (_current.IsCompleted)
             {
                 _completedCommandsThisTick++;
@@ -150,88 +211,134 @@ namespace RCS.Core.Robot
             }
         }
 
+        // =========================
+        // 8) 命令执行细节
+        // =========================
+
         /// <summary>
-        /// 实际执行一小步命令：
-        /// - MoveStraight：根据速度/加速度更新 ExecutedDistance 和 _lastDeltaDistance
-        /// - Rotate：根据旋转速度更新 ExecutedAngle 和 _lastDeltaAngle
-        /// 执行完成时会将 cmd.IsCompleted = true。
+        /// 执行命令的“一个时间步(dt)”：
+        /// - MoveStraight:
+        ///    a) 匀速：每帧走 speed*dt
+        ///    b) 加减速：根据剩余距离估算是否该刹车，决定加速度/减速度
+        /// - Rotate:
+        ///    匀角速度旋转，每帧旋转 speed*dt（按剩余角度截断）
         /// </summary>
         private void ExecuteCommandStep(RobotCommand cmd, double dt)
         {
-            // 注意：_lastDeltaDistance/_lastDeltaAngle 在 Update() 里已经重置
-
             if (cmd.Type == RobotCommandType.MoveStraight)
             {
+                // --- 直线移动：不使用加速度（简单匀速） ---
                 if (!cmd.UseAcceleration)
                 {
-                    // 匀速直线运动：距离 = 速度 * 时间
-                    double step = cmd.Speed * dt;
-                    double remain = cmd.TargetDistance - cmd.ExecutedDistance;
-                    double move = Math.Min(step, remain);
+                    double step = cmd.Speed * dt;                           // 本帧最大可走距离
+                    double remain = cmd.TargetDistance - cmd.ExecutedDistance; // 剩余距离
+                    double move = Math.Min(step, remain);                   // 不超过剩余距离
 
                     cmd.ExecutedDistance += move;
                     _lastDeltaDistance += move;
 
+                    // 走满则完成
                     if (cmd.ExecutedDistance >= cmd.TargetDistance)
                         cmd.IsCompleted = true;
                 }
+                // --- 直线移动：使用加速度（带刹车控制）---
                 else
                 {
-                    // 考虑加速度的直线运动
-                    // 1. 根据加速度更新速度：v = v0 + a * dt，并限制在 [0, MaxSpeed]
-                    CurrentSpeed += CurrentAcceleration * dt;
-                    if (CurrentSpeed < 0) CurrentSpeed = 0;
-                    if (CurrentSpeed > MaxSpeed) CurrentSpeed = MaxSpeed;
-
-                    // 2. 根据当前速度计算本帧移动距离
-                    double step = CurrentSpeed * dt;
                     double remain = cmd.TargetDistance - cmd.ExecutedDistance;
+                    if (remain <= 1e-4)
+                    {
+                        // 距离已经基本到位：直接完成并停下
+                        cmd.IsCompleted = true;
+                        CurrentSpeed = 0;
+                        return;
+                    }
+
+                    // 计算“刹车距离”：以最大减速度 aBrake 刹停需要的距离 dBrake = v^2/(2a)
+                    double aBrake = Math.Max(1e-6, MaxDeceleration);
+                    double dBrake = (CurrentSpeed * CurrentSpeed) / (2.0 * aBrake);
+
+                    // margin 是安全余量：让它稍微提前刹车，避免超调
+                    const double margin = 1e-3;
+                    bool shouldBrake = dBrake + margin >= remain;
+
+                    // 决定本帧使用的加速度 a：
+                    // - shouldBrake 且速度几乎为0：这里反而用正加速度“起步”
+                    //   （避免陷入“该刹车但速度=0导致无法前进”的死逻辑）
+                    // - shouldBrake 且速度>0：使用负加速度（减速）
+                    // - 否则：正加速度加速
+                    double a;
+                    if (shouldBrake && CurrentSpeed <= 1e-6)
+                    {
+                        double acc = Math.Min(Math.Abs(CurrentAcceleration), MaxAcceleration);
+                        a = acc;
+                    }
+                    else if (shouldBrake)
+                    {
+                        // 计算“达到目标刚好停下”需要的减速度，限制在 MaxDeceleration 以内
+                        double aNeed = (CurrentSpeed * CurrentSpeed) / (2.0 * Math.Max(remain, 1e-6));
+                        double dec = Math.Min(aNeed, MaxDeceleration);
+                        a = -dec;
+                    }
+                    else
+                    {
+                        double acc = Math.Min(Math.Abs(CurrentAcceleration), MaxAcceleration);
+                        a = acc;
+                    }
+
+                    // 更新速度 v = v + a*dt，并裁剪到 [0, vMax]
+                    CurrentSpeed += a * dt;
+                    if (CurrentSpeed < 0) CurrentSpeed = 0;
+
+                    double vMax = Math.Min(cmd.Speed, MaxSpeed);
+                    if (CurrentSpeed > vMax) CurrentSpeed = vMax;
+
+                    // 用当前速度推进位置：step = v*dt，并截断到 remain
+                    double step = CurrentSpeed * dt;
                     double move = Math.Min(step, remain);
 
                     cmd.ExecutedDistance += move;
                     _lastDeltaDistance += move;
 
-                    // 若到达目标距离或已经无法继续移动（move≈0），则认为命令完成
-                    if (cmd.ExecutedDistance >= cmd.TargetDistance || move <= 1e-9)
+                    // 接近完成：标记完成并停下
+                    if (cmd.ExecutedDistance >= cmd.TargetDistance - 1e-4)
                     {
                         cmd.IsCompleted = true;
+                        CurrentSpeed = 0;
                     }
                 }
             }
             else if (cmd.Type == RobotCommandType.Rotate)
             {
-                // 旋转时不应保留线速度，否则转完会带着上一段直线速度继续跑
+                // 旋转时认为直线速度为0（防止同时“转+走”）
                 CurrentSpeed = 0;
-                // 旋转命令：支持正负角度（顺时针/逆时针）
-                double total = cmd.TargetAngle;   // 目标总角度
-                double done = cmd.ExecutedAngle;  // 已经转过的角度
-                double remain = total - done;     // 剩余角度
 
-                double stepAbs = cmd.Speed * dt;  // 本帧最大可转角度（绝对值）
-                double rot;
+                // total：目标旋转角
+                // done：已旋转角
+                // remain：剩余角（可正可负）
+                double total = cmd.TargetAngle;
+                double done = cmd.ExecutedAngle;
+                double remain = total - done;
 
-                // 若剩余角度不足以转满一个 step，就直接转完剩余角度
-                if (Math.Abs(remain) <= stepAbs)
-                {
-                    rot = remain;
-                    cmd.IsCompleted = true;
-                }
-                else
-                {
-                    // 否则按 stepAbs 大小、remain 的方向转一小步
-                    rot = Math.Sign(remain) * stepAbs;
-                }
+                double stepAbs = cmd.Speed * dt; // 本帧最大可旋转角度（绝对值）
+                // rot：本帧实际旋转角，按 remain 方向旋转，不超过 stepAbs
+                double rot = Math.Abs(remain) <= stepAbs ? remain : Math.Sign(remain) * stepAbs;
 
                 cmd.ExecutedAngle += rot;
                 _lastDeltaAngle += rot;
+
+                // 本帧能覆盖剩余则完成
+                if (Math.Abs(remain) <= stepAbs)
+                    cmd.IsCompleted = true;
             }
         }
 
+        // =========================
+        // 9) 上报本帧结果
+        // =========================
+
         /// <summary>
-        /// 返回本帧的 tick 报告：
-        /// - RobotId：用于上层匹配到对应的世界状态
-        /// - DeltaDistance / DeltaAngle：世界坐标更新所需的增量
-        /// - CompletedCommandsThisTick：本帧完成的命令数量，给任务进度用
+        /// 给外部系统一个“本帧运动结果报告”
+        /// 外部通常用它来更新机器人位姿：Pose = Pose + DeltaDistance/DeltaAngle
         /// </summary>
         public RobotTickReport GetTickReport()
         {

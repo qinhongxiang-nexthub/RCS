@@ -4,76 +4,73 @@ using RCS.Core.Robot;
 using RCS.Universal;
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 
 namespace RCS.Core.Rcs
 {
-    /// <summary>
-    /// RCS（Robot Control System）核心逻辑中心。
-    ///
-    /// 主要职责：
-    /// 1) 管理地图、机器人集合及其世界状态；
-    /// 2) 管理 per-robot 的控制模式（Manual/Auto）；
-    /// 3) 接收 UI 的自动任务请求（蛇形 / A* / Dijkstra），放入该机器人的“任务队列”；
-    /// 4) 每个 tick 调用 Robot.Update(dt) 推进命令执行；
-    /// 5) 更新任务进度 / 世界坐标，并通过消息总线发布世界状态快照给 UI。
+
     /// </summary>
     public class Rcs
     {
         // =========================
-        // 基础数据与依赖
+        // 1) 基础数据与依赖
         // =========================
 
-        /// <summary>地图对象（包含行列等信息）。</summary>
+        /// <summary>地图对象（行列、尺寸等）。</summary>
         public Map.Map Map { get; }
 
         /// <summary>
-        /// 场景中所有机器人（底层执行对象）。
+        /// 场景中所有机器人（底层执行体）。
+        /// 这是“控制执行层”：命令队列、速度、加速度、Update(dt) 都在 Robot 内部。
         /// Key: Robot.Id
         /// </summary>
         public Dictionary<Guid, Robot.Robot> Robots { get; } = new();
 
         /// <summary>
-        /// 每个机器人的世界状态（Pose/运行状态/控制模式等）。
+        /// 每个机器人的“世界状态”（给 UI 看的状态与位姿）。
+        /// 注意：真正执行命令的是 Robots 里的 robot，
+        /// 世界坐标的更新是通过 ApplyRobotReportToWorldState(report) 把 robot 的增量同步过来。
         /// Key: RobotId
         /// </summary>
         public Dictionary<Guid, RobotWorldState> WorldStates { get; } = new();
 
-        /// <summary>消息总线：向 UI 发布 WorldStateUpdated 等消息。</summary>
+        /// <summary>
+        /// 消息总线：负责把 WorldStateUpdated 等消息发布给 UI 层。
+        /// </summary>
         private readonly IRcsMessageBus _bus;
 
         // =========================
-        // 自动任务（per-robot 队列）
+        // 2) 自动任务（per-robot 队列）
         // =========================
 
         /// <summary>
-        /// 每个机器人自己的“自动任务队列”（先进先出）。
-        /// UI 调用 RequestAutoTask 会把任务塞到队列中，
-        /// 在 Update() 的 ProcessAutoTasks 里出队并执行一次（下发命令队列）。
+        /// 每个机器人自己的“自动任务队列”（先进先出 FIFO）。
+        ///
+        /// UI 调 RequestAutoTask(robotId, taskType) 只是把任务类型放进队列，
+        /// 真正“开始执行任务、生成命令”发生在 Update() -> ProcessAutoTasks() 中。
         /// </summary>
         private readonly Dictionary<Guid, Queue<RcsTaskType>> _pendingAutoTasksByRobot = new();
 
         /// <summary>
-        /// 当前任务类型（简化记录），供 UI 快速显示机器人“正在干什么”。
-        /// Key: RobotId, Value: TaskType
+        /// 当前任务类型（更偏 UI 显示用）。
+        /// 注意：它不是队列；只是记录“当前正在执行哪种任务”。
         /// </summary>
         public Dictionary<Guid, RcsTaskType> CurrentTasks { get; } = new();
 
         /// <summary>
-        /// 任务执行详细状态（进度统计）。
-        /// Key: RobotId, Value: status
+        /// 每个机器人的任务执行进度信息：
+        /// TotalCommands / CompletedCommands / IsRunning 等。
         /// </summary>
         public Dictionary<Guid, RcsTaskStatus> TaskStatuses { get; } = new();
 
         // =========================
-        // 规划器与仿真参数
+        // 3) 规划器与仿真参数
         // =========================
 
-        /// <summary>机器人半径（米），用于边界裁剪。</summary>
+        /// <summary>机器人半径（米），用于边界裁剪（防止出界）。</summary>
         private readonly double _robotRadiusMeters = 0.22;
 
-        /// <summary>蛇形路径规划器。</summary>
+        /// <summary>蛇形路径规划器：用来生成覆盖式清扫路径等。</summary>
         private readonly SerpentinePathPlanner _serpentinePlanner;
 
         /// <summary>A* 网格路径规划器。</summary>
@@ -83,50 +80,72 @@ namespace RCS.Core.Rcs
         private readonly IGridPathPlanner _dijkstraPlanner;
 
         /// <summary>
-        /// 当前寻路目标格（通过 UI 右键设置）。
-        /// A* / Dijkstra 任务会用到它。
+        /// UI 右键设置的“寻路目标格”：
+        /// A* / Dijkstra 任务执行时会读取它作为 goal。
         /// </summary>
         private GridPosition? _pendingPathFindingTarget;
 
-        /// <summary>默认线速度（m/s），用于生成 MoveStraight 命令。</summary>
-        private double _defaultSpeed = 1.5;
-
-        /// <summary>默认线加速度（m/s²），用于加速度运动。</summary>
+        /// <summary>默认线加速度（m/s²）。</summary>
         private double _defaultAcceleration = 0.5;
 
         /// <summary>
-        /// 每个机器人最近一帧的 tick 报告（增量位移/旋转/完成命令数等），供 UI 显示。
+        /// 每个机器人最近一帧（tick）的执行报告：增量位移/旋转/完成命令数等。
+        /// UI 可以用它显示“这一帧走了多少/转了多少/完成了几条命令”。
         /// </summary>
         public Dictionary<Guid, RobotTickReport> LastTickReports { get; } = new();
 
-        /// <summary>对外暴露默认速度，供 UI 调整。</summary>
-        public double DefaultSpeed
+        /// <summary>
+        /// 目标速度上限（m/s），作为 MoveStraight 的 vMax。
+        /// 注意：robot 会做加速过程，但上限不超过这个值。
+        /// </summary>
+        private double _speedLimit = 1.5;
+
+        /// <summary>
+        /// 修改 SpeedLimit 时，同时把所有 robot.MaxSpeed 更新掉（即时生效）。
+        /// </summary>
+        public double SpeedLimit
         {
-            get => _defaultSpeed;
-            set => _defaultSpeed = Math.Max(0, value);
+            get => _speedLimit;
+            set
+            {
+                double newLimit = Math.Max(0, value);
+                _speedLimit = newLimit;
+
+                foreach (var robot in Robots.Values)
+                {
+                    robot.MaxSpeed = newLimit;
+                }
+            }
         }
 
         // =========================
-        // UI 可视化：路径线
+        // 4) UI 可视化：路径线
         // =========================
 
         /// <summary>
-        /// 当前用于可视化的路径格子序列（通常来自 A* / Dijkstra）。
-        /// UI 会画淡蓝色路径线。
+        /// 当前用于 UI 可视化的路径格子序列（A* / Dijkstra 规划出的路径）。
+        /// UI 可以根据这个画一条“规划路径线”。
         /// </summary>
         private readonly List<GridPosition> _activePathCells = new();
 
-        /// <summary>只读暴露给 UI。</summary>
-        public IReadOnlyList<GridPosition> ActivePathCells => _activePathCells;
 
+        /// <summary>
+        /// 全局暂停标记：为 true 时 Update(dt) 不推进机器人，只发布当前状态快照。
+        /// </summary>
         public bool IsPaused { get; private set; }
 
+        private readonly TrafficController _traffic;
+
+        public TrafficController Traffic => _traffic;
+
         // =========================
-        // 构造与机器人管理
+        // 5) 构造与机器人管理
         // =========================
 
         /// <summary>
-        /// 构造 RCS：初始化地图、消息总线和规划器。
+        /// 构造 RCS：
+        /// - 保存 Map/Bus
+        /// - 初始化规划器（蛇形、A*、Dijkstra）
         /// </summary>
         public Rcs(Map.Map map, IRcsMessageBus bus)
         {
@@ -135,27 +154,31 @@ namespace RCS.Core.Rcs
 
             _serpentinePlanner = new SerpentinePathPlanner(map);
 
+            // cellSize：规划器使用的网格尺寸（米/格）
             double cellSize = 0.55;
             _aStarPlanner = new AStarGridPathPlanner(map, cellSize);
             _dijkstraPlanner = new DijkstraGridPathPlanner(map, cellSize);
+
+            _traffic = new TrafficController(map, cellSize, _aStarPlanner, _dijkstraPlanner, lookahead: 5);
         }
 
         /// <summary>
-        /// 添加一个机器人并初始化其状态与任务队列。
+        /// 添加一个机器人并初始化数据结构：
+        /// - Robots：新增一个 Robot 执行体
+        /// - WorldStates：新增一个世界状态（包含初始 pose、模式 Manual）
+        /// - _pendingAutoTasksByRobot：给该机器人创建任务队列
         /// </summary>
         public Guid AddRobot(WorldPosition initialPose)
         {
-            // 新建 Robot（底层执行对象）
             var robot = new Robot.Robot
             {
-                MaxSpeed = 10.0,
-                CurrentSpeed = _defaultSpeed,
+                MaxSpeed = 1.5,
+                CurrentSpeed = 0.0,
                 CurrentAcceleration = _defaultAcceleration
             };
 
             Robots.Add(robot.Id, robot);
 
-            // 初始化世界状态（含控制模式）
             WorldStates.Add(robot.Id, new RobotWorldState
             {
                 RobotId = robot.Id,
@@ -164,19 +187,21 @@ namespace RCS.Core.Rcs
                 Mode = ControlMode.Manual
             });
 
-            // 初始化该机器人的自动任务队列
             _pendingAutoTasksByRobot[robot.Id] = new Queue<RcsTaskType>();
 
             return robot.Id;
         }
 
         /// <summary>
-        /// 删除机器人并清理所有相关缓存。
+        /// 删除机器人：
+        /// - 先 StopRobot() 清命令/清任务/清 pending 队列
+        /// - 再从各种字典中移除相关数据
         /// </summary>
         public bool RemoveRobot(Guid robotId)
         {
-            // 停止机器人：清命令/清任务队列等
             StopRobot(robotId);
+
+            _traffic.RemoveRobot(robotId);
 
             Robots.Remove(robotId);
             WorldStates.Remove(robotId);
@@ -190,12 +215,15 @@ namespace RCS.Core.Rcs
         }
 
         // =========================
-        // 控制模式（per-robot）
+        // 6) 控制模式（per-robot）
         // =========================
 
         /// <summary>
-        /// 设置指定机器人的控制模式（Manual/Auto）。
-        /// 注意：这里只影响单个机器人。
+        /// 设置某个机器人的模式：Manual/Auto。
+        ///
+        /// 关键点：
+        /// - Manual：清命令、清任务、清 pending auto tasks，通常让机器人回 Idle
+        /// - Auto：允许 ProcessAutoTasks 出队任务并执行；可把 Idle 切回 Running
         /// </summary>
         public void SetControlMode(Guid robotId, ControlMode mode)
         {
@@ -209,41 +237,34 @@ namespace RCS.Core.Rcs
 
             if (mode == ControlMode.Manual)
             {
-                // 切回手动：清该机器人命令队列、任务状态、挂起任务队列
+                // 切回手动：终止“自动控制链路”
                 if (Robots.TryGetValue(robotId, out var robot))
-                    robot.ClearCommands();
+                    robot.ClearCommands(); // 停止执行自动下发的命令
 
+                // UI 显示用：当前任务置空
                 if (CurrentTasks.ContainsKey(robotId))
                     CurrentTasks[robotId] = RcsTaskType.None;
 
-                if (TaskStatuses.TryGetValue(robotId, out var status))
-                {
-                    status.TaskType = RcsTaskType.None;
-                    status.TotalCommands = 0;
-                    status.CompletedCommands = 0;
-                    status.IsRunning = false;
-                }
-
-                ClearPendingAutoTasks(robotId);
-
-                // 状态归 Idle（按你原有策略）
+                // 运行状态切 Idle（按你现有策略）
                 if (ws.State == RobotRunState.Running)
                     ws.State = RobotRunState.Idle;
             }
             else if (mode == ControlMode.Auto)
             {
-                // 进入自动：可把 Idle 的机器人拉回 Running
+                // 进入自动：允许继续执行队列任务
                 if (ws.State == RobotRunState.Idle)
                     ws.State = RobotRunState.Running;
             }
         }
 
         // =========================
-        // 自动任务请求与目标点设置
+        // 7) 自动任务请求与目标点设置
         // =========================
 
         /// <summary>
-        /// UI 请求：给指定机器人添加一个自动任务（入队），后续在 Update 中出队执行。
+        /// UI 请求给某个机器人添加一个自动任务：
+        /// - 这里只是“入队”
+        /// - 真正执行发生在 Update() -> ProcessAutoTasks()
         /// </summary>
         public void RequestAutoTask(Guid robotId, RcsTaskType taskType)
         {
@@ -260,83 +281,27 @@ namespace RCS.Core.Rcs
         }
 
         /// <summary>
-        /// UI 设置寻路目标格（A* / Dijkstra 会用）。
+        /// UI 设置寻路目标格（A*/Dijkstra 任务会读取）。
         /// </summary>
         public void SetPathFindingTarget(GridPosition target)
         {
             _pendingPathFindingTarget = target;
         }
 
-        /// <summary>
-        /// 清空指定机器人的挂起自动任务队列。
-        /// </summary>
-        private void ClearPendingAutoTasks(Guid robotId)
-        {
-            if (_pendingAutoTasksByRobot.TryGetValue(robotId, out var queue))
-                queue.Clear();
-        }
-
-        /// <summary>
-        /// 处理每个机器人的自动任务队列：
-        /// - 若队列非空且机器人处于 Auto 模式，则出队一个任务并下发命令队列；
-        /// - 若不是 Auto 模式，则清空该机器人的任务队列（按你当前设计）。
-        /// </summary>
-        private void ProcessAutoTasks()
-        {
-            foreach (var kv in _pendingAutoTasksByRobot.ToList())
-            {
-                var robotId = kv.Key;
-                var queue = kv.Value;
-
-                if (queue.Count == 0)
-                    continue;
-
-                // 如果机器人不存在世界状态，清队列
-                if (!WorldStates.TryGetValue(robotId, out var ws))
-                {
-                    queue.Clear();
-                    continue;
-                }
-
-                // 非自动模式：清空待执行任务队列（也可以改为保留，视业务需求）
-                if (ws.Mode != ControlMode.Auto)
-                {
-                    queue.Clear();
-                    continue;
-                }
-
-                // 出队一个任务并执行（生成命令队列）
-                var task = queue.Dequeue();
-
-                switch (task)
-                {
-                    case RcsTaskType.Serpentine:
-                        SerpentineMove(robotId);
-                        break;
-
-                    case RcsTaskType.AStarPathFinding:
-                        if (_pendingPathFindingTarget != null)
-                            PathFindingMove(robotId, _aStarPlanner, _pendingPathFindingTarget.Value);
-                        break;
-
-                    case RcsTaskType.DijkstraPathFinding:
-                        if (_pendingPathFindingTarget != null)
-                            PathFindingMove(robotId, _dijkstraPlanner, _pendingPathFindingTarget.Value);
-                        break;
-                }
-            }
-        }
-
         // =========================
-        // 仿真推进：每帧 Update
+        // 8) 仿真推进：每帧 Update
         // =========================
 
         /// <summary>
-        /// 推进所有机器人：
-        /// - robot.Update(dt) 执行命令；
-        /// - 更新任务进度；
-        /// - 记录 LastTickReports；
-        /// - 应用增量到 WorldStates（更新 Pose）。
+        /// 推进所有机器人执行命令（Update 的第二阶段）：
+        ///
+        /// 对每个 robot：
+        /// 1) robot.Update(dt) 推进命令执行（底层计算：位移/旋转/速度变化等）
+        /// 2) robot.GetTickReport() 拿到本 tick 的增量报告 report
+        /// 3) 用 report 更新任务进度（CompletedCommands += 本 tick 完成数）
+        /// 4) 若任务完成：标记任务结束、清路径线/目标、设置 Idle
+        /// 5) 把 report 缓存到 LastTickReports 给 UI
+        /// 6) ApplyRobotReportToWorldState(report) 把增量同步到世界 Pose
         /// </summary>
         private void StepAllRobots(double dt)
         {
@@ -344,11 +309,13 @@ namespace RCS.Core.Rcs
             {
                 var robot = pair.Value;
 
-                // 推进机器人底层命令队列
+                // (1) 推进该机器人命令队列
                 robot.Update(dt);
+
+                // (2) 获取“这一帧执行结果”：走了多少、转了多少、完成了几条命令等
                 var report = robot.GetTickReport();
 
-                // 任务进度累加：本 tick 完成命令数
+                // (3) 更新任务进度
                 if (TaskStatuses.TryGetValue(report.RobotId, out var status)
                     && status.IsRunning
                     && status.TaskType != RcsTaskType.None)
@@ -358,12 +325,12 @@ namespace RCS.Core.Rcs
                     if (status.CompletedCommands > status.TotalCommands)
                         status.CompletedCommands = status.TotalCommands;
 
-                    // 任务结束
+                    // (4) 任务结束判定
                     if (status.CompletedCommands >= status.TotalCommands && status.TotalCommands > 0)
                     {
                         status.IsRunning = false;
 
-                        // 寻路任务完成：清除路径线与目标
+                        // 寻路任务结束：清空 UI 路径线 + 清目标
                         if (status.TaskType == RcsTaskType.AStarPathFinding
                             || status.TaskType == RcsTaskType.DijkstraPathFinding)
                         {
@@ -379,19 +346,22 @@ namespace RCS.Core.Rcs
                     }
                 }
 
-                // 记录最近 tick 报告
+                // (5) 保存 report 给 UI
                 LastTickReports[report.RobotId] = report;
 
-                // 把 report 的增量应用到世界坐标
+                // (6) 把 robot 的增量应用到“世界状态坐标”上
                 ApplyRobotReportToWorldState(report);
             }
         }
 
         /// <summary>
-        /// RCS 主循环更新：
-        /// 1) 处理自动任务队列（下发命令队列）；
-        /// 2) 推进机器人执行；
-        /// 3) 发布世界状态给 UI。
+        /// RCS 对外的每帧更新入口（最重要的函数之一）：
+        ///
+        /// Update(dt) 的顺序：
+        /// - 若 IsPaused：不推进，只发布（UI 能继续刷新显示）
+        /// - ProcessAutoTasks：根据 pending 队列下发任务命令（只出队 1 个）
+        /// - StepAllRobots(dt)：推进执行、更新进度、同步 pose
+        /// - PublishWorldState：发世界状态快照给 UI
         /// </summary>
         public void Update(double dt)
         {
@@ -400,20 +370,30 @@ namespace RCS.Core.Rcs
                 PublishWorldState();
                 return;
             }
-            ProcessAutoTasks();
+
+            _traffic.Tick(WorldStates, Robots, SpeedLimit, rotateSpeed: Math.PI / 2);
+
             StepAllRobots(dt);
             PublishWorldState();
         }
 
         // =========================
-        // 世界状态更新与发布
+        // 9) 世界状态更新与发布
         // =========================
 
         /// <summary>
-        /// 把机器人增量报告应用到 WorldStates（更新 Pose），同时进行边界裁剪：
-        /// - 旋转：更新 theta；
-        /// - 平移：根据 MovementLimiter 防止出界；
-        /// - 若被裁剪则 StopRobot（清队列并停下）。
+        /// 把机器人 TickReport 里的“增量”同步到 WorldStates（Pose）里，并做边界裁剪。
+        ///
+        /// report 内容一般包括：
+        /// - DeltaAngle：本帧旋转角度
+        /// - DeltaDistance：本帧前进距离（沿朝向）
+        ///
+        /// 处理逻辑：
+        /// 1) 先更新角度 thetaNew
+        /// 2) 如果没有平移：只更新 Pose.Theta
+        /// 3) 如果有平移：调用 MovementLimiter.ClipDistanceWithRadius
+        ///    把移动裁剪到地图边界内（考虑机器人半径）
+        /// 4) 如果发生裁剪（说明撞边界）：StopRobot() 清命令并停下
         /// </summary>
         private void ApplyRobotReportToWorldState(RobotTickReport report)
         {
@@ -421,20 +401,23 @@ namespace RCS.Core.Rcs
                 return;
 
             var p = ws.Pose;
+
+            // (1) 先更新角度
             double thetaNew = p.Theta + report.DeltaAngle;
 
+            // 地图尺寸（米）
             double cell = 0.55;
             double mapWidthMeters = Map.Cols * cell;
             double mapHeightMeters = Map.Rows * cell;
 
-            // 无平移（纯旋转）
+            // (2) 纯旋转：直接写回
             if (Math.Abs(report.DeltaDistance) < 1e-9)
             {
                 ws.Pose = new WorldPosition(p.X, p.Y, thetaNew);
                 return;
             }
 
-            // 有平移：做边界裁剪
+            // (3) 有平移：边界裁剪
             double finalX, finalY;
             double clippedDist = MovementLimiter.ClipDistanceWithRadius(
                 p.X, p.Y,
@@ -448,7 +431,7 @@ namespace RCS.Core.Rcs
 
             ws.Pose = new WorldPosition(finalX, finalY, thetaNew);
 
-            // 若被裁剪，说明撞到边界：停止机器人
+            // (4) 被裁剪 => 碰到边界 => 停止机器人
             if (Math.Abs(clippedDist - report.DeltaDistance) > 1e-9)
             {
                 StopRobot(report.RobotId);
@@ -456,17 +439,29 @@ namespace RCS.Core.Rcs
         }
 
         /// <summary>
-        /// 打包所有机器人世界状态为 DTO，发布 WorldStateUpdated 消息给 UI。
+        /// 把 WorldStates 组装成 DTO，并通过消息总线发布给 UI。
+        ///
+        /// 注意：
+        /// - WorldStates 里有 Pose/State 等
+        /// - robot.CurrentSpeed 在 Robots 里，所以这里会补充到 DTO
         /// </summary>
         private void PublishWorldState()
         {
             var robots = WorldStates.Values
-                .Select(s => new RobotWorldStateDto
+                .Select(s =>
                 {
-                    RobotId = s.RobotId,
-                    Pose = s.Pose,
-                    State = s.State,
-                    CompletedTasksCount = s.CompletedTasksCount
+                    double speed = 0;
+                    if (Robots.TryGetValue(s.RobotId, out var r))
+                        speed = r.CurrentSpeed;
+
+                    return new RobotWorldStateDto
+                    {
+                        RobotId = s.RobotId,
+                        Pose = s.Pose,
+                        State = s.State,
+                        CompletedTasksCount = s.CompletedTasksCount,
+                        CurrentSpeed = speed
+                    };
                 })
                 .ToList()
                 .AsReadOnly();
@@ -477,14 +472,17 @@ namespace RCS.Core.Rcs
         }
 
         // =========================
-        // 手动控制（per-robot）
+        // 10) 手动控制（per-robot）
         // =========================
 
         /// <summary>
-        /// 手动控制（枚举版）：
-        /// - 仅当该机器人 Mode == Manual 时生效；
-        /// - Forward：前进 20m；
-        /// - TurnLeft/Right：清空队列后旋转 90°。
+        /// 手动控制（无参数版本）：
+        ///
+        /// 前提：该机器人必须处于 Manual 模式，否则忽略。
+        ///
+        /// 行为：
+        /// - Forward：追加一条直行 20m 命令（不会清队列）
+        /// - TurnLeft/Right：清空队列后旋转 90°（避免叠加旋转造成意外）
         /// </summary>
         public void ManualControl(Guid robotId, ManualCommand cmd)
         {
@@ -494,124 +492,46 @@ namespace RCS.Core.Rcs
             if (!Robots.TryGetValue(robotId, out var robot))
                 return;
 
-            double moveSpeed = _defaultSpeed;
             double rotateSpeed = Math.PI / 2;
-
-            robot.CurrentAcceleration = _defaultAcceleration;
 
             switch (cmd)
             {
                 case ManualCommand.Forward:
+                    robot.ForceCommand(new RobotCommand
                     {
-                        double longDistance = 20.0;
-
-                        robot.EnqueueCommand(new RobotCommand
-                        {
-                            Type = RobotCommandType.MoveStraight,
-                            TargetDistance = longDistance,
-                            Speed = moveSpeed,
-                            UseAcceleration = true
-                        });
-                        break;
-                    }
+                        Type = RobotCommandType.MoveStraight,
+                        TargetDistance = 20.0,
+                        Speed = SpeedLimit,
+                        UseAcceleration = true
+                    });
+                    break;
 
                 case ManualCommand.TurnLeft:
+                    robot.ForceCommand(new RobotCommand
                     {
-                        robot.ClearCommands();
-                        robot.EnqueueCommand(new RobotCommand
-                        {
-                            Type = RobotCommandType.Rotate,
-                            TargetAngle = +Math.PI / 2,
-                            Speed = rotateSpeed
-                        });
-                        break;
-                    }
+                        Type = RobotCommandType.Rotate,
+                        TargetAngle = +Math.PI / 2,
+                        Speed = rotateSpeed
+                    });
+                    break;
 
                 case ManualCommand.TurnRight:
+                    robot.ForceCommand(new RobotCommand
                     {
-                        robot.ClearCommands();
-                        robot.EnqueueCommand(new RobotCommand
-                        {
-                            Type = RobotCommandType.Rotate,
-                            TargetAngle = -Math.PI / 2,
-                            Speed = rotateSpeed
-                        });
-                        break;
-                    }
+                        Type = RobotCommandType.Rotate,
+                        TargetAngle = -Math.PI / 2,
+                        Speed = rotateSpeed
+                    });
+                    break;
             }
         }
 
-        /// <summary>
-        /// 返回当前机器人正在执行的命令描述（用于 UI 状态显示）。
-        /// </summary>
-        public string GetCurrentCommandDescription(Guid robotId)
-        {
-            if (!Robots.TryGetValue(robotId, out var robot))
-                return "无机器人";
-
-            var cmd = robot.CurrentCommand;
-            if (cmd == null)
-                return "当前无命令";
-
-            var culture = CultureInfo.InvariantCulture;
-
-            switch (cmd.Type)
-            {
-                case RobotCommandType.MoveStraight:
-                    {
-                        double total = cmd.TargetDistance;
-                        double done = cmd.ExecutedDistance;
-                        double remain = Math.Max(0, total - done);
-
-                        string doneStr = done.ToString("0.00", culture);
-                        string totalStr = total.ToString("0.00", culture);
-                        string baseText = $"Move {totalStr} m (已走 {doneStr} m";
-
-                        if (cmd.Speed > 1e-6)
-                        {
-                            double eta = remain / cmd.Speed;
-                            string etaStr = eta.ToString("0.00", culture);
-                            return baseText + $", 预计剩余 {etaStr} s)";
-                        }
-
-                        return baseText + ")";
-                    }
-
-                case RobotCommandType.Rotate:
-                    {
-                        double total = cmd.TargetAngle;
-                        double done = cmd.ExecutedAngle;
-                        double remain = total - done;
-
-                        double totalDeg = total * 180.0 / Math.PI;
-                        double doneDeg = done * 180.0 / Math.PI;
-
-                        string sign = totalDeg >= 0 ? "+" : "-";
-                        string totalAbsStr = Math.Abs(totalDeg).ToString("0.0", culture);
-                        string doneAbsStr = Math.Abs(doneDeg).ToString("0.0", culture);
-
-                        string baseText = $"Rotate {sign}{totalAbsStr}° (已转 {doneAbsStr}°";
-
-                        if (cmd.Speed > 1e-6)
-                        {
-                            double eta = Math.Abs(remain) / cmd.Speed;
-                            string etaStr = eta.ToString("0.00", culture);
-                            return baseText + $", 预计剩余 {etaStr} s)";
-                        }
-
-                        return baseText + ")";
-                    }
-
-                default:
-                    return "未知命令类型";
-            }
-        }
 
         /// <summary>
-        /// 手动控制（带参数版）：
-        /// - Forward：按距离前进；
-        /// - TurnLeft/Right：按角度旋转；
-        /// - 仅在 Manual 模式下有效。
+        /// 手动控制（带参数版本）：
+        /// - Forward：按 cmd.Value 距离前进
+        /// - TurnLeft/Right：按 cmd.Value 角度旋转（取绝对值）
+        /// - 仅 Manual 模式下生效
         /// </summary>
         public void ManualControl(Guid robotId, ManualCommandWithParam cmd)
         {
@@ -621,10 +541,7 @@ namespace RCS.Core.Rcs
             if (!Robots.TryGetValue(robotId, out var robot))
                 return;
 
-            double moveSpeed = _defaultSpeed;
             double rotateSpeed = Math.PI / 2;
-
-            robot.CurrentAcceleration = _defaultAcceleration;
 
             switch (cmd.Command)
             {
@@ -638,7 +555,7 @@ namespace RCS.Core.Rcs
                         {
                             Type = RobotCommandType.MoveStraight,
                             TargetDistance = distance,
-                            Speed = moveSpeed,
+                            Speed = SpeedLimit,
                             UseAcceleration = true
                         });
                         break;
@@ -681,11 +598,11 @@ namespace RCS.Core.Rcs
         }
 
         /// <summary>
-        /// 停止指定机器人：
-        /// - 清空命令队列；
-        /// - 速度置 0；
-        /// - 清空挂起自动任务；
-        /// - CurrentTasks 置为 None。
+        /// 立即停止某个机器人（硬停止）：
+        /// - 清空 robot 命令队列
+        /// - 当前速度清零
+        /// - 清空 pending 自动任务
+        /// - CurrentTasks 标记为 None
         /// </summary>
         public void StopRobot(Guid robotId)
         {
@@ -695,19 +612,20 @@ namespace RCS.Core.Rcs
             robot.ClearCommands();
             robot.CurrentSpeed = 0.0;
 
-            ClearPendingAutoTasks(robotId);
-
             CurrentTasks[robotId] = RcsTaskType.None;
+
+            _traffic.RemoveRobot(robotId);
         }
 
         // =========================
-        // 全局暂停/恢复（全部机器人）
+        // 11) 全局暂停/恢复（全部机器人）
         // =========================
 
         /// <summary>
         /// 暂停所有机器人：
-        /// - 调用 robot.Pause()；
-        /// - WorldState.State 置为 Paused。
+        /// - Rcs.IsPaused = true（Update 不再 StepAllRobots）
+        /// - robot.Pause()（底层也暂停）
+        /// - WorldStates.State 显示为 Paused
         /// </summary>
         public void PauseAllRobots()
         {
@@ -724,9 +642,10 @@ namespace RCS.Core.Rcs
         }
 
         /// <summary>
-        /// 启动（恢复）所有机器人：
-        /// - 调用 robot.Resume(acceleration)；
-        /// - WorldState.State 从 Paused 切回 Running。
+        /// 恢复所有机器人：
+        /// - Rcs.IsPaused = false（Update 恢复推进）
+        /// - robot.Resume(acceleration)（底层恢复，并设置加速度）
+        /// - WorldStates.State 从 Paused 切回 Running
         /// </summary>
         public void StartAllRobots(double acceleration)
         {
@@ -743,17 +662,6 @@ namespace RCS.Core.Rcs
             }
         }
 
-        // =========================
-        // 自动任务：蛇形 / 寻路
-        // =========================
-
-        /// <summary>
-        /// 下发蛇形任务命令：
-        /// - 清空机器人已有命令队列；
-        /// - 根据当前 Pose 计算所在格；
-        /// - 规划蛇形路径并入队 Rotate + MoveStraight 命令；
-        /// - 初始化任务状态与进度。
-        /// </summary>
         public void SerpentineMove(Guid robotId)
         {
             if (!Robots.TryGetValue(robotId, out var robot) ||
@@ -761,7 +669,6 @@ namespace RCS.Core.Rcs
                 return;
 
             robot.ClearCommands();
-            robot.CurrentAcceleration = _defaultAcceleration;
 
             double cell = 0.55;
             int rows = Map.Rows;
@@ -778,209 +685,15 @@ namespace RCS.Core.Rcs
             int endRow = rows - 1;
             int endCol = cols - 1;
 
-            double moveSpeed = Math.Min(DefaultSpeed, 3.0);
-            double rotateSpeed = Math.PI / 2;
+            bool leftToRight = Math.Cos(pose.Theta) >= 0.0;
 
-            _serpentinePlanner.PlanSerpentineAndEnqueue(
-                robot,
-                pose,
-                curRow, curCol,
-                endRow, endCol,
-                cell,
-                moveSpeed,
-                rotateSpeed,
-                out int totalCommands);
+            var path = _serpentinePlanner.BuildSerpentineGridPath(
+                curRow, curCol, endRow, endCol, leftToRight);
+
+            _traffic.SetRobotPath(robotId, path);
 
             ws.State = RobotRunState.Running;
             CurrentTasks[robotId] = RcsTaskType.Serpentine;
-
-            if (!TaskStatuses.TryGetValue(robotId, out var status))
-            {
-                status = new RcsTaskStatus();
-                TaskStatuses[robotId] = status;
-            }
-
-            status.TaskType = RcsTaskType.Serpentine;
-            status.TotalCommands = totalCommands;
-            status.CompletedCommands = 0;
-            status.IsRunning = true;
-        }
-
-        /// <summary>
-        /// 寻路任务入口：使用指定规划器生成从当前格到目标格的路径，
-        /// 再把路径转换为 Rotate + MoveStraight 命令队列并入队执行。
-        /// </summary>
-        private void PathFindingMove(Guid robotId, IGridPathPlanner planner, GridPosition target)
-        {
-            if (!Robots.TryGetValue(robotId, out var robot) ||
-                !WorldStates.TryGetValue(robotId, out var ws))
-                return;
-
-            robot.ClearCommands();
-            robot.CurrentAcceleration = _defaultAcceleration;
-
-            double cell = 0.55;
-            int rows = Map.Rows;
-            int cols = Map.Cols;
-
-            var pose = ws.Pose;
-
-            int curCol = (int)(pose.X / cell);
-            int curRow = (int)(pose.Y / cell);
-
-            curRow = Math.Max(0, Math.Min(rows - 1, curRow));
-            curCol = Math.Max(0, Math.Min(cols - 1, curCol));
-
-            var start = new GridPosition(curRow, curCol);
-
-            if (_pendingPathFindingTarget == null)
-                return;
-
-            var goal = target;
-
-            var rawPath = planner.FindPath(start, goal);
-            if (rawPath == null || rawPath.Count == 0)
-                return;
-
-            // 折线压缩：只保留方向变化点（减少 waypoint / 命令数）
-            var path = CompressPath(rawPath);
-
-            _activePathCells.Clear();
-            _activePathCells.AddRange(path);
-
-            double moveSpeed = Math.Min(DefaultSpeed, 3.0);
-            double rotateSpeed = Math.PI / 2;
-
-            EnqueueCommandsAlongPath(robot, pose, path, cell, moveSpeed, rotateSpeed, out int totalCommands);
-
-            ws.State = RobotRunState.Running;
-
-            var taskType = planner == _aStarPlanner
-                ? RcsTaskType.AStarPathFinding
-                : RcsTaskType.DijkstraPathFinding;
-
-            CurrentTasks[robotId] = taskType;
-
-            if (!TaskStatuses.TryGetValue(robotId, out var status))
-            {
-                status = new RcsTaskStatus();
-                TaskStatuses[robotId] = status;
-            }
-
-            status.TaskType = taskType;
-            status.TotalCommands = totalCommands;
-            status.CompletedCommands = 0;
-            status.IsRunning = true;
-        }
-        private static IReadOnlyList<GridPosition> CompressPath(IReadOnlyList<GridPosition> path)
-        {
-            if (path == null || path.Count <= 2)
-                return path ?? System.Array.Empty<GridPosition>();
-
-            var result = new List<GridPosition>
-    {
-        path[0]
-    };
-
-            int prevDr = path[1].Row - path[0].Row;
-            int prevDc = path[1].Col - path[0].Col;
-
-            for (int i = 2; i < path.Count; i++)
-            {
-                int dr = path[i].Row - path[i - 1].Row;
-                int dc = path[i].Col - path[i - 1].Col;
-
-                if (dr != prevDr || dc != prevDc)
-                {
-                    // 方向发生变化：保留拐点（即 i-1）
-                    result.Add(path[i - 1]);
-                    prevDr = dr;
-                    prevDc = dc;
-                }
-            }
-
-            // 终点必保留
-            result.Add(path[path.Count - 1]);
-            return result;
-        }
-        /// <summary>
-        /// 将格子路径转换为命令队列：
-        /// - 每走到一个新格：先旋转到该方向，再前进到该格中心。
-        /// </summary>
-        private void EnqueueCommandsAlongPath(
-            Robot.Robot robot,
-            WorldPosition startPose,
-            IReadOnlyList<GridPosition> path,
-            double cellSize,
-            double moveSpeed,
-            double rotateSpeed,
-            out int totalCommands)
-        {
-            totalCommands = 0;
-            if (path.Count < 2)
-                return;
-
-            double currentTheta = startPose.Theta;
-            double currentX = startPose.X;
-            double currentY = startPose.Y;
-
-            for (int i = 1; i < path.Count; i++)
-            {
-                var curr = path[i];
-
-                // 目标格中心坐标
-                double targetX = (curr.Col + 0.5) * cellSize;
-                double targetY = (curr.Row + 0.5) * cellSize;
-
-                double dx = targetX - currentX;
-                double dy = targetY - currentY;
-
-                // 注意：这里用 -dy 与坐标系有关（与你现有逻辑一致）
-                double targetTheta = Math.Atan2(-dy, dx);
-
-                double deltaTheta = NormalizeAngle(targetTheta - currentTheta);
-
-                // 1) 先旋转到目标方向
-                if (Math.Abs(deltaTheta) > 1e-3)
-                {
-                    robot.EnqueueCommand(new RobotCommand
-                    {
-                        Type = RobotCommandType.Rotate,
-                        TargetAngle = deltaTheta,
-                        Speed = rotateSpeed
-                    });
-                    totalCommands++;
-                    currentTheta = targetTheta;
-                }
-
-                // 2) 再前进到该格中心
-                double distance = Math.Sqrt(dx * dx + dy * dy);
-                if (distance > 1e-4)
-                {
-                    robot.EnqueueCommand(new RobotCommand
-                    {
-                        Type = RobotCommandType.MoveStraight,
-                        TargetDistance = distance,
-                        Speed = moveSpeed,
-                        UseAcceleration = true
-                    });
-                    totalCommands++;
-
-                    // 更新“当前点”到该格中心
-                    currentX = targetX;
-                    currentY = targetY;
-                }
-            }
-        }
-
-        /// <summary>
-        /// 将角度归一化到 (-π, π]，避免累计角度过大。
-        /// </summary>
-        private static double NormalizeAngle(double angle)
-        {
-            while (angle > Math.PI) angle -= 2 * Math.PI;
-            while (angle <= -Math.PI) angle += 2 * Math.PI;
-            return angle;
         }
     }
 }

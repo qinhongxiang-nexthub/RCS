@@ -47,5 +47,7 @@ namespace RCS.Core.Rcs.Messages
         /// - UI 可以用它显示“已完成 X 个任务”之类的信息。
         /// </summary>
         public int CompletedTasksCount { get; set; }
+
+        public double CurrentSpeed { get; set; }
     }
 }

@@ -21,8 +21,6 @@
         private System.Windows.Forms.Label lblStatus;
         private System.Windows.Forms.Button button1;
         private System.Windows.Forms.Label lblCurrentCommand;
-        private System.Windows.Forms.Button Dijkstra;
-        private System.Windows.Forms.Button AStar;
         private System.Windows.Forms.Button btnStartAll;
 
         private System.Windows.Forms.Label lblForwardDistance;
@@ -33,6 +31,11 @@
         private System.Windows.Forms.Button btnManualTurnLeft;
         private System.Windows.Forms.Button btnManualTurnRight;
         private System.Windows.Forms.Button btnObstacleMode;
+
+        // ===== 新增：交通控制 UI =====
+        private System.Windows.Forms.ComboBox cmbPathAlgo;
+        private System.Windows.Forms.Button btnRandomMove;
+
         // 右侧绘图区域（Skia）
         private RCS.UI.Skia.SkiaCanvasHost skiaCanvas;
 
@@ -47,8 +50,6 @@
         private System.Windows.Forms.FlowLayoutPanel flpMode;
         private System.Windows.Forms.GroupBox grpAuto;
         private System.Windows.Forms.TableLayoutPanel tlpAuto;
-
-
 
         // ===== 新增：机器人管理（左侧）=====
         private System.Windows.Forms.GroupBox grpRobots;
@@ -122,8 +123,9 @@
             this.grpAuto = new System.Windows.Forms.GroupBox();
             this.tlpAuto = new System.Windows.Forms.TableLayoutPanel();
             this.btnSerpentine = new System.Windows.Forms.Button();
-            this.AStar = new System.Windows.Forms.Button();
-            this.Dijkstra = new System.Windows.Forms.Button();
+            this.cmbPathAlgo = new System.Windows.Forms.ComboBox();
+            this.btnRandomMove = new System.Windows.Forms.Button();
+            this.btnObstacleMode = new System.Windows.Forms.Button();
             this.grpRobots = new System.Windows.Forms.GroupBox();
             this.tlpRobots = new System.Windows.Forms.TableLayoutPanel();
             this.lblRobotX = new System.Windows.Forms.Label();
@@ -132,8 +134,6 @@
             this.txtRobotY = new System.Windows.Forms.TextBox();
             this.btnAddRobot = new System.Windows.Forms.Button();
             this.btnRemoveRobot = new System.Windows.Forms.Button();
-            this.btnObstacleMode = new System.Windows.Forms.Button();
-           
             this.lblPose = new System.Windows.Forms.Label();
             this.lblStatus = new System.Windows.Forms.Label();
             this.lblCurrentCommand = new System.Windows.Forms.Label();
@@ -229,7 +229,7 @@
             this.grpParams.Location = new System.Drawing.Point(3, 43);
             this.grpParams.Name = "grpParams";
             this.grpParams.Padding = new System.Windows.Forms.Padding(10);
-            this.grpParams.Size = new System.Drawing.Size(352, 105);
+            this.grpParams.Size = new System.Drawing.Size(352, 109);
             this.grpParams.TabIndex = 1;
             this.grpParams.TabStop = false;
             this.grpParams.Text = "参数";
@@ -256,7 +256,7 @@
             this.tlpParams.RowCount = 2;
             this.tlpParams.RowStyles.Add(new System.Windows.Forms.RowStyle());
             this.tlpParams.RowStyles.Add(new System.Windows.Forms.RowStyle());
-            this.tlpParams.Size = new System.Drawing.Size(332, 64);
+            this.tlpParams.Size = new System.Drawing.Size(332, 68);
             this.tlpParams.TabIndex = 0;
             // 
             // lblSpeed
@@ -265,9 +265,9 @@
             this.lblSpeed.Dock = System.Windows.Forms.DockStyle.Fill;
             this.lblSpeed.Location = new System.Drawing.Point(3, 0);
             this.lblSpeed.Name = "lblSpeed";
-            this.lblSpeed.Size = new System.Drawing.Size(64, 32);
+            this.lblSpeed.Size = new System.Drawing.Size(64, 36);
             this.lblSpeed.TabIndex = 0;
-            this.lblSpeed.Text = "速度";
+            this.lblSpeed.Text = "目标速度";
             // 
             // lblSpeedValue
             // 
@@ -275,7 +275,7 @@
             this.lblSpeedValue.Dock = System.Windows.Forms.DockStyle.Fill;
             this.lblSpeedValue.Location = new System.Drawing.Point(73, 0);
             this.lblSpeedValue.Name = "lblSpeedValue";
-            this.lblSpeedValue.Size = new System.Drawing.Size(192, 32);
+            this.lblSpeedValue.Size = new System.Drawing.Size(192, 36);
             this.lblSpeedValue.TabIndex = 1;
             this.lblSpeedValue.Text = "1.5 m/s";
             // 
@@ -284,7 +284,7 @@
             this.btnSpeedMinus.Dock = System.Windows.Forms.DockStyle.Fill;
             this.btnSpeedMinus.Location = new System.Drawing.Point(271, 3);
             this.btnSpeedMinus.Name = "btnSpeedMinus";
-            this.btnSpeedMinus.Size = new System.Drawing.Size(26, 26);
+            this.btnSpeedMinus.Size = new System.Drawing.Size(26, 30);
             this.btnSpeedMinus.TabIndex = 2;
             this.btnSpeedMinus.Text = "-";
             this.btnSpeedMinus.UseVisualStyleBackColor = true;
@@ -295,7 +295,7 @@
             this.btnSpeedPlus.Dock = System.Windows.Forms.DockStyle.Fill;
             this.btnSpeedPlus.Location = new System.Drawing.Point(303, 3);
             this.btnSpeedPlus.Name = "btnSpeedPlus";
-            this.btnSpeedPlus.Size = new System.Drawing.Size(26, 26);
+            this.btnSpeedPlus.Size = new System.Drawing.Size(26, 30);
             this.btnSpeedPlus.TabIndex = 3;
             this.btnSpeedPlus.Text = "+";
             this.btnSpeedPlus.UseVisualStyleBackColor = true;
@@ -305,7 +305,7 @@
             // 
             this.lblAcceleration.AutoSize = true;
             this.lblAcceleration.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.lblAcceleration.Location = new System.Drawing.Point(3, 32);
+            this.lblAcceleration.Location = new System.Drawing.Point(3, 36);
             this.lblAcceleration.Name = "lblAcceleration";
             this.lblAcceleration.Size = new System.Drawing.Size(64, 32);
             this.lblAcceleration.TabIndex = 4;
@@ -315,7 +315,7 @@
             // 
             this.lblAccValue.AutoSize = true;
             this.lblAccValue.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.lblAccValue.Location = new System.Drawing.Point(73, 32);
+            this.lblAccValue.Location = new System.Drawing.Point(73, 36);
             this.lblAccValue.Name = "lblAccValue";
             this.lblAccValue.Size = new System.Drawing.Size(192, 32);
             this.lblAccValue.TabIndex = 5;
@@ -324,7 +324,7 @@
             // btnAccMinus
             // 
             this.btnAccMinus.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.btnAccMinus.Location = new System.Drawing.Point(271, 35);
+            this.btnAccMinus.Location = new System.Drawing.Point(271, 39);
             this.btnAccMinus.Name = "btnAccMinus";
             this.btnAccMinus.Size = new System.Drawing.Size(26, 26);
             this.btnAccMinus.TabIndex = 6;
@@ -335,7 +335,7 @@
             // btnAccPlus
             // 
             this.btnAccPlus.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.btnAccPlus.Location = new System.Drawing.Point(303, 35);
+            this.btnAccPlus.Location = new System.Drawing.Point(303, 39);
             this.btnAccPlus.Name = "btnAccPlus";
             this.btnAccPlus.Size = new System.Drawing.Size(26, 26);
             this.btnAccPlus.TabIndex = 7;
@@ -349,7 +349,7 @@
             this.grpManual.AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink;
             this.grpManual.Controls.Add(this.tlpManual);
             this.grpManual.Dock = System.Windows.Forms.DockStyle.Top;
-            this.grpManual.Location = new System.Drawing.Point(3, 154);
+            this.grpManual.Location = new System.Drawing.Point(3, 158);
             this.grpManual.Name = "grpManual";
             this.grpManual.Padding = new System.Windows.Forms.Padding(10);
             this.grpManual.Size = new System.Drawing.Size(352, 118);
@@ -464,7 +464,7 @@
             this.grpMode.AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink;
             this.grpMode.Controls.Add(this.flpMode);
             this.grpMode.Dock = System.Windows.Forms.DockStyle.Top;
-            this.grpMode.Location = new System.Drawing.Point(3, 278);
+            this.grpMode.Location = new System.Drawing.Point(3, 282);
             this.grpMode.Name = "grpMode";
             this.grpMode.Padding = new System.Windows.Forms.Padding(10);
             this.grpMode.Size = new System.Drawing.Size(352, 79);
@@ -535,10 +535,10 @@
             this.grpAuto.AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink;
             this.grpAuto.Controls.Add(this.tlpAuto);
             this.grpAuto.Dock = System.Windows.Forms.DockStyle.Top;
-            this.grpAuto.Location = new System.Drawing.Point(3, 363);
+            this.grpAuto.Location = new System.Drawing.Point(3, 367);
             this.grpAuto.Name = "grpAuto";
             this.grpAuto.Padding = new System.Windows.Forms.Padding(10);
-            this.grpAuto.Size = new System.Drawing.Size(352, 193);
+            this.grpAuto.Size = new System.Drawing.Size(352, 179);
             this.grpAuto.TabIndex = 4;
             this.grpAuto.TabStop = false;
             this.grpAuto.Text = "自动任务";
@@ -546,20 +546,21 @@
             // tlpAuto
             // 
             this.tlpAuto.AutoSize = true;
+            this.tlpAuto.ColumnCount = 2;
+            this.tlpAuto.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 50F));
+            this.tlpAuto.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 50F));
+            this.tlpAuto.Controls.Add(this.btnSerpentine, 0, 0);
+            this.tlpAuto.Controls.Add(this.cmbPathAlgo, 1, 0);
+            this.tlpAuto.Controls.Add(this.btnRandomMove, 0, 1);
+            this.tlpAuto.Controls.Add(this.btnObstacleMode, 0, 2);
+            this.tlpAuto.Dock = System.Windows.Forms.DockStyle.Top;
+            this.tlpAuto.Location = new System.Drawing.Point(10, 31);
+            this.tlpAuto.Name = "tlpAuto";
             this.tlpAuto.RowCount = 3;
             this.tlpAuto.RowStyles.Add(new System.Windows.Forms.RowStyle());
             this.tlpAuto.RowStyles.Add(new System.Windows.Forms.RowStyle());
             this.tlpAuto.RowStyles.Add(new System.Windows.Forms.RowStyle());
-            this.tlpAuto.Controls.Add(this.btnSerpentine, 0, 0);
-            this.tlpAuto.Controls.Add(this.AStar, 1, 0);
-            this.tlpAuto.Controls.Add(this.Dijkstra, 0, 1);
-            this.tlpAuto.Dock = System.Windows.Forms.DockStyle.Top;
-            this.tlpAuto.Location = new System.Drawing.Point(10, 31);
-            this.tlpAuto.Name = "tlpAuto";
-            this.tlpAuto.RowCount = 2;
-            this.tlpAuto.RowStyles.Add(new System.Windows.Forms.RowStyle());
-            this.tlpAuto.RowStyles.Add(new System.Windows.Forms.RowStyle());
-            this.tlpAuto.Size = new System.Drawing.Size(332, 152);
+            this.tlpAuto.Size = new System.Drawing.Size(332, 138);
             this.tlpAuto.TabIndex = 0;
             // 
             // btnSerpentine
@@ -573,39 +574,42 @@
             this.btnSerpentine.UseVisualStyleBackColor = true;
             this.btnSerpentine.Click += new System.EventHandler(this.btnSerpentine_Click);
             // 
-            // AStar
+            // cmbPathAlgo
             // 
-            this.AStar.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.AStar.Location = new System.Drawing.Point(169, 3);
-            this.AStar.Name = "AStar";
-            this.AStar.Size = new System.Drawing.Size(160, 40);
-            this.AStar.TabIndex = 1;
-            this.AStar.Text = "A*寻路";
-            this.AStar.UseVisualStyleBackColor = true;
-            this.AStar.Click += new System.EventHandler(this.btnAStar_Click);
+            this.cmbPathAlgo.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.cmbPathAlgo.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cmbPathAlgo.FormattingEnabled = true;
+            this.cmbPathAlgo.Items.AddRange(new object[] {
+            "A*",
+            "Dijkstra"});
+            this.cmbPathAlgo.Location = new System.Drawing.Point(169, 3);
+            this.cmbPathAlgo.Name = "cmbPathAlgo";
+            this.cmbPathAlgo.Size = new System.Drawing.Size(160, 26);
+            this.cmbPathAlgo.TabIndex = 1;
             // 
-            // Dijkstra
+            // btnRandomMove
             // 
-            this.Dijkstra.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.Dijkstra.Font = new System.Drawing.Font("宋体", 8F);
-            this.Dijkstra.Location = new System.Drawing.Point(3, 49);
-            this.Dijkstra.Name = "Dijkstra";
-            this.Dijkstra.Size = new System.Drawing.Size(160, 100);
-            this.Dijkstra.TabIndex = 2;
-            this.Dijkstra.Text = "迪杰斯特拉寻路";
-            this.Dijkstra.UseVisualStyleBackColor = true;
-            this.Dijkstra.Click += new System.EventHandler(this.btnDijkstra_Click);
+            this.tlpAuto.SetColumnSpan(this.btnRandomMove, 2);
+            this.btnRandomMove.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.btnRandomMove.Location = new System.Drawing.Point(3, 49);
+            this.btnRandomMove.Name = "btnRandomMove";
+            this.btnRandomMove.Size = new System.Drawing.Size(326, 40);
+            this.btnRandomMove.TabIndex = 2;
+            this.btnRandomMove.Text = "随机移动";
+            this.btnRandomMove.UseVisualStyleBackColor = true;
+            this.btnRandomMove.Click += new System.EventHandler(this.btnRandomMove_Click);
+            // 
             // btnObstacleMode
+            // 
             this.tlpAuto.SetColumnSpan(this.btnObstacleMode, 2);
             this.btnObstacleMode.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.btnObstacleMode.Location = new System.Drawing.Point(3, 155);
+            this.btnObstacleMode.Location = new System.Drawing.Point(3, 95);
             this.btnObstacleMode.Name = "btnObstacleMode";
             this.btnObstacleMode.Size = new System.Drawing.Size(326, 40);
             this.btnObstacleMode.TabIndex = 3;
             this.btnObstacleMode.Text = "设置障碍：关";
             this.btnObstacleMode.UseVisualStyleBackColor = true;
             this.btnObstacleMode.Click += new System.EventHandler(this.btnObstacleMode_Click);
-            this.tlpAuto.Controls.Add(this.btnObstacleMode, 0, 2);
             // 
             // grpRobots
             // 
@@ -613,7 +617,7 @@
             this.grpRobots.AutoSizeMode = System.Windows.Forms.AutoSizeMode.GrowAndShrink;
             this.grpRobots.Controls.Add(this.tlpRobots);
             this.grpRobots.Dock = System.Windows.Forms.DockStyle.Top;
-            this.grpRobots.Location = new System.Drawing.Point(3, 562);
+            this.grpRobots.Location = new System.Drawing.Point(3, 552);
             this.grpRobots.Name = "grpRobots";
             this.grpRobots.Padding = new System.Windows.Forms.Padding(10);
             this.grpRobots.Size = new System.Drawing.Size(352, 119);
@@ -705,7 +709,6 @@
             this.btnRemoveRobot.Text = "删除机器人";
             this.btnRemoveRobot.UseVisualStyleBackColor = true;
             this.btnRemoveRobot.Click += new System.EventHandler(this.btnRemoveRobot_Click);
-           
             // 
             // lblPose
             // 
@@ -739,9 +742,6 @@
             this.splitRight.Dock = System.Windows.Forms.DockStyle.Fill;
             this.splitRight.Location = new System.Drawing.Point(380, 0);
             this.splitRight.Name = "splitRight";
-            this.splitRight.Size = new System.Drawing.Size(1000, 900);
-            this.splitRight.SplitterDistance = 0;
-            this.splitRight.TabIndex = 0;
             // 
             // splitRight.Panel1
             // 
@@ -761,6 +761,7 @@
             this.skiaCanvas.Map = null;
             this.skiaCanvas.Name = "skiaCanvas";
             this.skiaCanvas.PathCells = null;
+            this.skiaCanvas.PathsByRobot = null;
             this.skiaCanvas.Robots = null;
             this.skiaCanvas.Size = new System.Drawing.Size(340, 900);
             this.skiaCanvas.TabIndex = 1;
