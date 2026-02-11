@@ -88,6 +88,8 @@ namespace RCS.Core.Rcs
         /// <summary>默认线加速度（m/s²）。</summary>
         private double _defaultAcceleration = 0.5;
 
+        private readonly double _cellSizeMeters = 0.55;
+
         /// <summary>
         /// 每个机器人最近一帧（tick）的执行报告：增量位移/旋转/完成命令数等。
         /// UI 可以用它显示“这一帧走了多少/转了多少/完成了几条命令”。
@@ -172,7 +174,7 @@ namespace RCS.Core.Rcs
         {
             var robot = new Robot.Robot
             {
-                MaxSpeed = 1.5,
+                MaxSpeed = _speedLimit,
                 CurrentSpeed = 0.0,
                 CurrentAcceleration = _defaultAcceleration
             };
@@ -406,7 +408,7 @@ namespace RCS.Core.Rcs
             double thetaNew = p.Theta + report.DeltaAngle;
 
             // 地图尺寸（米）
-            double cell = 0.55;
+            double cell = _cellSizeMeters;
             double mapWidthMeters = Map.Cols * cell;
             double mapHeightMeters = Map.Rows * cell;
 
@@ -670,7 +672,7 @@ namespace RCS.Core.Rcs
 
             robot.ClearCommands();
 
-            double cell = 0.55;
+            double cell = _cellSizeMeters;
             int rows = Map.Rows;
             int cols = Map.Cols;
 

@@ -287,143 +287,188 @@ namespace RCS.Core.Rcs
         {
             lock (_sync)
             {
-                // 1) 卡住检测：哪些机器人长期停着不动，把它们所在格子当成“动态障碍”
-                UpdateStationary(worldStates, robots);
-                RebuildBlockedCells();
+                _tickRobots = robots; // ★ 赋值
 
-                // 2) 候选机器人：必须存在 worldState 且已经设置 goal
-                //    排序：离目标近优先；等得久的也会获得一些倾斜
-                var candidates = robots.Keys
-                    .Where(id => worldStates.ContainsKey(id) && _goalByRobot.ContainsKey(id))
-                    .OrderBy(id => DistanceToGoal(id, worldStates[id].Pose))
-                    .ThenByDescending(id => _waitTicks.TryGetValue(id, out var w) ? w : 0)
-                    .ToList();
-
-                // 用于锁抢占的“优先级字典”：距离越小优先级越高
-                var priorityByRobot = candidates.ToDictionary(
-                    id => id,
-                    id => DistanceToGoal(id, worldStates[id].Pose));
-
-                // 在 Tick 方法的 lock(_sync) 内部，候选机器人循环之前添加：
-                var claimedCellsThisTick = new HashSet<GridPosition>();
-                foreach (var kv in worldStates)
-                    claimedCellsThisTick.Add(WorldToGrid(kv.Value.Pose));
-
-                // 3) 逐个机器人决策（同一个 tick 中按优先级顺序处理）
-                foreach (var robotId in candidates)
+                try
                 {
-                    if (!robots.TryGetValue(robotId, out var robot))
-                        continue;
+                    // 1) 卡住检测
+                    UpdateStationary(worldStates, robots);
+                    RebuildBlockedCells();
 
-                    if (!worldStates.TryGetValue(robotId, out var ws))
-                        continue;
+                    var candidates = robots.Keys
+                        .Where(id => worldStates.ContainsKey(id) && _goalByRobot.ContainsKey(id))
+                        .OrderBy(id => DistanceToGoal(id, worldStates[id].Pose))
+                        .ThenByDescending(id => _waitTicks.TryGetValue(id, out var w) ? w : 0)
+                        .ToList();
 
-                    // 只调度 Auto 模式的机器人
-                    if (ws.Mode != ControlMode.Auto)
-                        continue;
+                    var priorityByRobot = candidates.ToDictionary(
+                        id => id,
+                        id => DistanceToGoal(id, worldStates[id].Pose));
 
-                    // Robot 是“流式单命令模型”：只有空闲时才能接收新命令
-                    if (!robot.IsIdleForStreaming)
-                        continue;
+                    var claimedCellsThisTick = new HashSet<GridPosition>();
+                    foreach (var kv in worldStates)
+                        claimedCellsThisTick.Add(WorldToGrid(kv.Value.Pose));
 
-                    // -------------------------
-                    // 3.1 yieldReplan 延迟处理
-                    // -------------------------
-                    // 让行(yield)后，延迟一帧再 ResetForReplan，避免与刚下发的让行命令冲突。
-                    if (_yieldReplanTicks.TryGetValue(robotId, out var ticks))
+                    foreach (var robotId in candidates)
                     {
-                        if (ticks > 0)
-                        {
-                            _yieldReplanTicks[robotId] = ticks - 1;
-                            continue; // 本 tick 不再给它下发其它命令
-                        }
-
-                        // 倒计时结束：清路径/锁/等待，让其下一tick重新规划並重新抢锁
-                        _yieldReplanTicks.Remove(robotId);
-                        ResetForReplan(robotId);
-                        continue;
-                    }
-
-                    // 3.2 pendingMove 分支，在 TryIssueMove 之前增加：
-                    if (_pendingMoveByRobot.TryGetValue(robotId, out var pending))
-                    {
-                        if (Distance(ws.Pose, pending.Target) <= 1e-4)
-                        {
-                            _pendingMoveByRobot.Remove(robotId);
-                            _pathIndexByRobot[robotId] = pending.NextIndex;
+                        if (!robots.TryGetValue(robotId, out var robot))
                             continue;
-                        }
 
-                        // ★ 新增：占用检查
-                        var pendingCell = WorldToGrid(pending.Target);
-                        if (IsCellOccupiedByOtherRobot(pendingCell, robotId))
+                        if (!worldStates.TryGetValue(robotId, out var ws))
+                            continue;
+
+                        if (ws.Mode != ControlMode.Auto)
+                            continue;
+
+                        if (!robot.IsIdleForStreaming)
+                            continue;
+
+                        // 3.1 yieldReplan
+                        if (_yieldReplanTicks.TryGetValue(robotId, out var ticks))
                         {
-                            _waitTicks[robotId] = (_waitTicks.TryGetValue(robotId, out var pw) ? pw : 0) + 1;
-                            if (_waitTicks[robotId] > 30)
+                            if (ticks > 0)
                             {
-                                ResetForReplan(robotId);
+                                _yieldReplanTicks[robotId] = ticks - 1;
+                                continue;
                             }
-                            continue;
-                        }
 
-                        if (TryIssueMove(robot, ws.Pose, pending.Target, moveSpeed))
-                        {
-                            _pendingMoveByRobot.Remove(robotId);
-                            _pathIndexByRobot[robotId] = pending.NextIndex;
-                        }
-
-                        continue;
-                    }
-
-                    // -------------------------
-                    // 3.3 确保有路径（没有就规划，有就复用）
-                    // -------------------------
-                    EnsurePath(robotId, ws);
-
-                    if (!_pathByRobot.TryGetValue(robotId, out var path) || path.Count < 2)
-                        continue;
-
-                    if (!_pathIndexByRobot.TryGetValue(robotId, out var idx))
-                        idx = 0;
-
-                    // 当前所在格
-                    var currentCell = WorldToGrid(ws.Pose);
-
-                    // -------------------------
-                    // 3.4 提前检查“下一格是否有效/对向会车是否要让行”
-                    // -------------------------
-                    // 目的：
-                    // - 如果下一格突然变成不可走（地图障碍变化），则直接 ResetForReplan
-                    // - 如果检测到与别的机器人发生对向会车(head-on)，触发让行策略
-                    if (TryGetNextCell(path, idx, out var nextCell))
-                    {
-                        // 下一格不可走：说明地图状态变化或路径过期，重算
-                        if (!_map.IsWalkable(nextCell))
-                        {
+                            _yieldReplanTicks.Remove(robotId);
                             ResetForReplan(robotId);
                             continue;
                         }
 
-                        // 对向会车处理：如果发生 head-on，则让一方侧移到旁边格子
-                        // TryBeginYieldForHeadOn 返回 true 表示 robotId 自己已经进入让行流程（已经下发命令）
-                        if (TryBeginYieldForHeadOn(robotId, currentCell, nextCell, idx, worldStates, robots, priorityByRobot, moveSpeed, rotateSpeed))
-                            continue;
-                    }
-
-                    // -------------------------
-                    // 3.5 到达路径末端的处理
-                    // -------------------------
-                    if (idx >= path.Count - 1)
-                    {
-                        // 自动随机模式：到达目标后换下一个随机目标
-                        if (_autoRandomRobots.Contains(robotId) && IsNearGoal(robotId, ws.Pose))
+                        // 3.2 pendingMove
+                        if (_pendingMoveByRobot.TryGetValue(robotId, out var pending))
                         {
-                            AssignNextRandomGoal(robotId, ws);
+                            if (Distance(ws.Pose, pending.Target) <= 1e-4)
+                            {
+                                _pendingMoveByRobot.Remove(robotId);
+                                _pathIndexByRobot[robotId] = pending.NextIndex;
+                                continue;
+                            }
+
+                            var pendingCell = WorldToGrid(pending.Target);
+                            if (IsCellOccupiedByOtherRobot(pendingCell, robotId))
+                            {
+                                _waitTicks[robotId] = (_waitTicks.TryGetValue(robotId, out var pw) ? pw : 0) + 1;
+                                if (_waitTicks[robotId] > 30)
+                                {
+                                    ResetForReplan(robotId);
+                                }
+                                continue;
+                            }
+
+                            if (TryIssueMove(robot, ws.Pose, pending.Target, moveSpeed))
+                            {
+                                _pendingMoveByRobot.Remove(robotId);
+                                _pathIndexByRobot[robotId] = pending.NextIndex;
+                            }
+
                             continue;
                         }
 
-                        // 路径到末端但实际没到目标附近：通常说明路径索引与实际位姿不同步 => 清状态重来
-                        if (!IsNearGoal(robotId, ws.Pose))
+                        // 3.3 确保路径
+                        EnsurePath(robotId, ws);
+
+                        if (!_pathByRobot.TryGetValue(robotId, out var path) || path.Count < 2)
+                            continue;
+
+                        if (!_pathIndexByRobot.TryGetValue(robotId, out var idx))
+                            idx = 0;
+
+                        var currentCell = WorldToGrid(ws.Pose);
+
+                        // 3.4 下一格检查
+                        if (TryGetNextCell(path, idx, out var nextCell))
+                        {
+                            if (!_map.IsWalkable(nextCell))
+                            {
+                                ResetForReplan(robotId);
+                                continue;
+                            }
+
+                            if (TryBeginYieldForHeadOn(robotId, currentCell, nextCell, idx, worldStates, robots, priorityByRobot, moveSpeed, rotateSpeed))
+                                continue;
+                        }
+
+                        // 3.5 末端处理
+                        if (idx >= path.Count - 1)
+                        {
+                            if (_autoRandomRobots.Contains(robotId) && IsNearGoal(robotId, ws.Pose))
+                            {
+                                AssignNextRandomGoal(robotId, ws);
+                                continue;
+                            }
+
+                            if (!IsNearGoal(robotId, ws.Pose))
+                            {
+                                ReleaseAllLocks(robotId);
+                                _pathByRobot.Remove(robotId);
+                                _pathIndexByRobot.Remove(robotId);
+                                _pendingMoveByRobot.Remove(robotId);
+                                _waitTicks[robotId] = 0;
+                                continue;
+                            }
+
+                            TryLockCell(robotId, currentCell);
+                            ReleaseLocksExceptCell(robotId, currentCell);
+                            _waitTicks[robotId] = 0;
+                            continue;
+                        }
+
+                        // 3.6 预约锁窗口
+                        if (!EnsureReservations(robotId, path, idx, ws, priorityByRobot))
+                        {
+                            _waitTicks[robotId] = (_waitTicks.TryGetValue(robotId, out var w) ? w : 0) + 1;
+
+                            if (_waitTicks[robotId] > 30)
+                            {
+                                ReleaseAllLocks(robotId);
+                                _pathByRobot.Remove(robotId);
+                                _pathIndexByRobot.Remove(robotId);
+                                _pendingMoveByRobot.Remove(robotId);
+                            }
+
+                            continue;
+                        }
+
+                        _waitTicks[robotId] = 0;
+
+                        // 3.7 下发命令
+                        var to = path[idx + 1];
+                        var toCenter = GridCenter(to);
+
+                        double dx = toCenter.X - ws.Pose.X;
+                        double dy = toCenter.Y - ws.Pose.Y;
+
+                        double targetTheta = Math.Atan2(-dy, dx);
+                        double deltaTheta = NormalizeAngle(targetTheta - ws.Pose.Theta);
+
+                        if (Math.Abs(deltaTheta) > 1e-3)
+                        {
+                            if (claimedCellsThisTick.Contains(to) && !currentCell.Equals(to))
+                            {
+                                _waitTicks[robotId] = (_waitTicks.TryGetValue(robotId, out var w2) ? w2 : 0) + 1;
+                                continue;
+                            }
+
+                            if (TryIssueRotate(robot, deltaTheta, rotateSpeed))
+                            {
+                                _pendingMoveByRobot[robotId] = new PendingMove(toCenter, idx + 1);
+                                claimedCellsThisTick.Add(to);
+                            }
+
+                            continue;
+                        }
+
+                        double dist = Distance(ws.Pose, toCenter);
+                        if (dist <= 1e-4)
+                        {
+                            _pathIndexByRobot[robotId] = idx + 1;
+                            continue;
+                        }
+
+                        if (IsStationaryBlockedCell(nextCell, robotId))
                         {
                             ReleaseAllLocks(robotId);
                             _pathByRobot.Remove(robotId);
@@ -433,91 +478,16 @@ namespace RCS.Core.Rcs
                             continue;
                         }
 
-                        // 正常到达：释放锁、清等待
-                        TryLockCell(robotId, currentCell);
-                        ReleaseLocksExceptCell(robotId, currentCell);
-                        _waitTicks[robotId] = 0;
-                        continue;
-                    }
-
-                    // -------------------------
-                    // 3.6 预约锁窗口（核心避碰规则）
-                    // -------------------------
-                    // 如果预约失败：说明前方被占用且不可抢占，进入等待逻辑
-                    if (!EnsureReservations(robotId, path, idx, ws, priorityByRobot))
-                    {
-                        _waitTicks[robotId] = (_waitTicks.TryGetValue(robotId, out var w) ? w : 0) + 1;
-
-                        // 等太久：认为可能死锁/路径失效 => 清路径与锁，等待重新规划
-                        if (_waitTicks[robotId] > 30)
+                        if (TryIssueMove(robot, ws.Pose, toCenter, moveSpeed))
                         {
-                            ReleaseAllLocks(robotId);
-                            _pathByRobot.Remove(robotId);
-                            _pathIndexByRobot.Remove(robotId);
-                            _pendingMoveByRobot.Remove(robotId);
+                            _pathIndexByRobot[robotId] = idx + 1;
+                            claimedCellsThisTick.Add(to);
                         }
-
-                        continue;
                     }
-
-                    // 预约成功：清等待计数
-                    _waitTicks[robotId] = 0;
-
-                    // -------------------------
-                    // 3.7 下发命令：先旋转对齐，再移动到下一格中心
-                    // -------------------------
-                    var to = path[idx + 1];
-                    var toCenter = GridCenter(to);
-
-                    double dx = toCenter.X - ws.Pose.X;
-                    double dy = toCenter.Y - ws.Pose.Y;
-
-                    // 这里用 atan2(-dy, dx) 是为了适配你当前坐标系（y方向可能是屏幕向下）
-                    double targetTheta = Math.Atan2(-dy, dx);
-                    double deltaTheta = NormalizeAngle(targetTheta - ws.Pose.Theta);
-
-                    // 需要转向：先Rotate，成功后记录 pendingMove（下一tick再Move）
-                    if (Math.Abs(deltaTheta) > 1e-3)
-                    {
-                        // 在 3.7 发命令前增加检查：
-                        if (claimedCellsThisTick.Contains(to) && !currentCell.Equals(to))
-                        {
-                            _waitTicks[robotId] = (_waitTicks.TryGetValue(robotId, out var w2) ? w2 : 0) + 1;
-                            continue;
-                        }
-
-                        // 在 TryIssueRotate 成功后：
-                        if (TryIssueRotate(robot, deltaTheta, rotateSpeed))
-                        {
-                            _pendingMoveByRobot[robotId] = new PendingMove(toCenter, idx + 1);
-                            claimedCellsThisTick.Add(to); // ★
-                        }
-
-                        continue;
-                    }
-
-                    // 已对齐但已经在目标点附近：只更新索引，不发命令
-                    double dist = Distance(ws.Pose, toCenter);
-                    if (dist <= 1e-4)
-                    {
-                        _pathIndexByRobot[robotId] = idx + 1;
-                        continue;
-                    }
-
-                    // 下一格如果是“动态阻塞格”（有人卡住），则清路径重算
-                    if (IsStationaryBlockedCell(nextCell, robotId))
-                    {
-                        ReleaseAllLocks(robotId);
-                        _pathByRobot.Remove(robotId);
-                        _pathIndexByRobot.Remove(robotId);
-                        _pendingMoveByRobot.Remove(robotId);
-                        _waitTicks[robotId] = 0;
-                        continue;
-                    }
-
-                    // 发 MoveStraight 到下一格中心，成功则更新索引
-                    if (TryIssueMove(robot, ws.Pose, toCenter, moveSpeed))
-                        _pathIndexByRobot[robotId] = idx + 1;
+                }
+                finally
+                {
+                    _tickRobots = null; // ★ 清理
                 }
             }
         }
