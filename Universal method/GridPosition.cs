@@ -1,14 +1,9 @@
 ﻿namespace RCS.Universal
 {
     /// <summary>
-    /// 表示“网格”中的一个格子坐标（行、列）。
-    /// 
-    /// 使用场景示例：
-    /// - 地图是一个二维数组或矩阵，每个格子都有行号、列号；
-    /// - 机器人在地图上的位置，用 (Row, Col) 表示；
-    /// - 路径规划算法（比如 A*）中，每个节点的坐标。
+    /// 表示"网格"中的一个格子坐标（行、列）。
     /// </summary>
-    public struct GridPosition
+    public struct GridPosition : System.IEquatable<GridPosition>
     {
         /// <summary>
         /// 行号（Row），通常对应“第几行”，从 0 或 1 开始取决于你的约定。
@@ -36,6 +31,13 @@
             Row = row;
             Col = col;
         }
+
+        public bool Equals(GridPosition other) => Row == other.Row && Col == other.Col;
+        public override bool Equals(object obj) => obj is GridPosition other && Equals(other);
+        public override int GetHashCode() => (Row * 397) ^ Col;
+
+        public static bool operator ==(GridPosition a, GridPosition b) => a.Equals(b);
+        public static bool operator !=(GridPosition a, GridPosition b) => !a.Equals(b);
 
         /// <summary>
         /// 把坐标转换成字符串，方便调试或日志输出。

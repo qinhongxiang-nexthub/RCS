@@ -136,6 +136,8 @@ namespace RCS.Core.Rcs
         /// <summary>静止阈值：静止超过这个tick数就认为是动态障碍</summary>
         private const int StationaryThresholdTicks = 12;
 
+        private IReadOnlyDictionary<Guid, Robot.Robot> _tickRobots;
+
         public TrafficController(
             MapModel map,
             double cellSizeMeters,
@@ -239,6 +241,10 @@ namespace RCS.Core.Rcs
                 _pathIndexByRobot.Remove(robotId);
                 _pendingMoveByRobot.Remove(robotId);
                 _waitTicks.Remove(robotId);
+                _lastGridByRobot.Remove(robotId);       // ★
+                _stationaryTicks.Remove(robotId);        // ★
+                _autoRandomRobots.Remove(robotId);       // ★
+                _yieldReplanTicks.Remove(robotId);        // ★
 
                 ReleaseAllLocks(robotId);
             }
@@ -298,6 +304,11 @@ namespace RCS.Core.Rcs
                     id => id,
                     id => DistanceToGoal(id, worldStates[id].Pose));
 
+                // 在 Tick 方法的 lock(_sync) 内部，候选机器人循环之前添加：
+                var claimedCellsThisTick = new HashSet<GridPosition>();
+                foreach (var kv in worldStates)
+                    claimedCellsThisTick.Add(WorldToGrid(kv.Value.Pose));
+
                 // 3) 逐个机器人决策（同一个 tick 中按优先级顺序处理）
                 foreach (var robotId in candidates)
                 {
@@ -327,18 +338,15 @@ namespace RCS.Core.Rcs
                             continue; // 本 tick 不再给它下发其它命令
                         }
 
-                        // 倒计时结束：清路径/锁/等待，让其下一tick重新规划并重新抢锁
+                        // 倒计时结束：清路径/锁/等待，让其下一tick重新规划並重新抢锁
                         _yieldReplanTicks.Remove(robotId);
                         ResetForReplan(robotId);
                         continue;
                     }
 
-                    // -------------------------
-                    // 3.2 pendingMove：旋转完成后，继续发送移动命令
-                    // -------------------------
+                    // 3.2 pendingMove 分支，在 TryIssueMove 之前增加：
                     if (_pendingMoveByRobot.TryGetValue(robotId, out var pending))
                     {
-                        // 已经到目标点：更新路径索引，结束 pending
                         if (Distance(ws.Pose, pending.Target) <= 1e-4)
                         {
                             _pendingMoveByRobot.Remove(robotId);
@@ -346,7 +354,18 @@ namespace RCS.Core.Rcs
                             continue;
                         }
 
-                        // 否则尝试发 MoveStraight
+                        // ★ 新增：占用检查
+                        var pendingCell = WorldToGrid(pending.Target);
+                        if (IsCellOccupiedByOtherRobot(pendingCell, robotId))
+                        {
+                            _waitTicks[robotId] = (_waitTicks.TryGetValue(robotId, out var pw) ? pw : 0) + 1;
+                            if (_waitTicks[robotId] > 30)
+                            {
+                                ResetForReplan(robotId);
+                            }
+                            continue;
+                        }
+
                         if (TryIssueMove(robot, ws.Pose, pending.Target, moveSpeed))
                         {
                             _pendingMoveByRobot.Remove(robotId);
@@ -415,7 +434,8 @@ namespace RCS.Core.Rcs
                         }
 
                         // 正常到达：释放锁、清等待
-                        ReleaseAllLocks(robotId);
+                        TryLockCell(robotId, currentCell);
+                        ReleaseLocksExceptCell(robotId, currentCell);
                         _waitTicks[robotId] = 0;
                         continue;
                     }
@@ -459,8 +479,19 @@ namespace RCS.Core.Rcs
                     // 需要转向：先Rotate，成功后记录 pendingMove（下一tick再Move）
                     if (Math.Abs(deltaTheta) > 1e-3)
                     {
+                        // 在 3.7 发命令前增加检查：
+                        if (claimedCellsThisTick.Contains(to) && !currentCell.Equals(to))
+                        {
+                            _waitTicks[robotId] = (_waitTicks.TryGetValue(robotId, out var w2) ? w2 : 0) + 1;
+                            continue;
+                        }
+
+                        // 在 TryIssueRotate 成功后：
                         if (TryIssueRotate(robot, deltaTheta, rotateSpeed))
+                        {
                             _pendingMoveByRobot[robotId] = new PendingMove(toCenter, idx + 1);
+                            claimedCellsThisTick.Add(to); // ★
+                        }
 
                         continue;
                     }
@@ -489,6 +520,14 @@ namespace RCS.Core.Rcs
                         _pathIndexByRobot[robotId] = idx + 1;
                 }
             }
+        }
+        private void ReleaseLocksExceptCell(Guid robotId, GridPosition keepCell)
+        {
+            foreach (var cell in _cellLocks.Where(x => x.Value == robotId && !x.Key.Equals(keepCell)).Select(x => x.Key).ToList())
+                _cellLocks.Remove(cell);
+
+            foreach (var edge in _edgeLocks.Where(x => x.Value == robotId).Select(x => x.Key).ToList())
+                _edgeLocks.Remove(edge);
         }
 
         // ============================================================
@@ -749,7 +788,7 @@ namespace RCS.Core.Rcs
         /// </summary>
         private bool TryLockCellWithPriority(Guid robotId, GridPosition cell, IReadOnlyDictionary<Guid, double> priorityByRobot)
         {
-            // 规则：如果该格子当前就是别人“实际所在格”，不能抢（安全规则）
+            // 规则：如果该格子当前就是别人“实际占着”，不能抢（安全规则）
             if (IsCellOccupiedByOtherRobot(cell, robotId))
                 return false;
 
@@ -843,12 +882,25 @@ namespace RCS.Core.Rcs
         /// - 清空它的路径与 pending（使其下一轮必须重新规划）
         /// - 增加 waitTicks（给被抢占者一些“补偿”，避免一直被欺负）
         /// </summary>
+
+
+        // Tick 入口处保存：
+        // _tickRobots = robots;  // try 块内
+        // _tickRobots = null;    // finally 块
+
         private void PreemptRobot(Guid robotId)
         {
             ReleaseAllLocks(robotId);
             _pathByRobot.Remove(robotId);
             _pathIndexByRobot.Remove(robotId);
             _pendingMoveByRobot.Remove(robotId);
+
+            // ★ 强制停止 Robot 命令，防止惯性滑行
+            if (_tickRobots != null && _tickRobots.TryGetValue(robotId, out var robot))
+            {
+                robot.ClearCommands();
+                robot.CurrentSpeed = 0;
+            }
 
             _waitTicks[robotId] = (_waitTicks.TryGetValue(robotId, out var w) ? w : 0) + 1;
         }
