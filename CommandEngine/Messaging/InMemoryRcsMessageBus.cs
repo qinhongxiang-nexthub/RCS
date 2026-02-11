@@ -32,7 +32,7 @@ namespace RCS.Core.Rcs
         /// 控制分发线程的运行标志。
         /// 当被置为 false 时，分发线程的循环将结束。
         /// </summary>
-        private bool _running = true;
+        private volatile bool _running = true;
 
         /// <summary>
         /// 当有消息被发布并从队列中取出准备分发时触发的事件。
@@ -81,24 +81,22 @@ namespace RCS.Core.Rcs
         /// </summary>
         private void DispatchLoop()
         {
-            // 当 _running 为 true 时持续循环
             while (_running)
             {
-                // 等待信号：
-                // - 如果当前没有信号，线程在这里阻塞
-                // - 当 Publish 调用 _signal.Set() 后，这里会被唤醒
                 _signal.WaitOne();
 
-                // 被唤醒后，从队列中不断取消息，直到队列为空
                 while (_queue.TryDequeue(out var msg))
                 {
-                    // 如果有订阅者，依次调用订阅者的回调，把消息传给它们
-                    // ?. 表示如果 MessagePublished 为 null（没有订阅者），则不调用
-                    MessagePublished?.Invoke(msg);
+                    try
+                    {
+                        MessagePublished?.Invoke(msg);
+                    }
+                    catch (Exception)
+                    {
+                        // 防止订阅者异常导致分发线程崩溃
+                    }
                 }
             }
-
-            // 循环结束后（_running == false），线程函数返回，线程随之结束
         }
 
         /// <summary>
@@ -118,7 +116,7 @@ namespace RCS.Core.Rcs
             // 等待分发线程结束，确保退出前所有逻辑都执行完
             _dispatcherThread.Join();
 
-            // 这里理论上还可以 _signal.Dispose()，不过当前代码没有写
+            _signal.Dispose();
         }
     }
 }

@@ -13,5 +13,13 @@ namespace RCS.Core.PathPlaning
         /// 如果不可达，返回空列表。
         /// </summary>
         IReadOnlyList<GridPosition> FindPath(GridPosition start, GridPosition goal);
+
+        /// <summary>
+        /// 带拥堵权重的路径规划。
+        /// congestionWeights 中的每个格子会被加上额外通行代价，
+        /// 鼓励规划器选择更空闲的路线。不在字典中的格子代价为 0。
+        /// </summary>
+        IReadOnlyList<GridPosition> FindPath(GridPosition start, GridPosition goal,
+            IReadOnlyDictionary<GridPosition, double> congestionWeights);
     }
 }

@@ -25,7 +25,7 @@ namespace RCS.Core.Map
     ///   - 根据 Rows / Cols 画出网格背景。
     ///   - 根据 MapCell 是否障碍绘制不同颜色。
     /// </summary>
-    public class Map
+    public class Map : IMap
     {
         /// <summary>
         /// 地图总行数。

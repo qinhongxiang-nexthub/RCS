@@ -1,4 +1,5 @@
-﻿using RCS.Universal;
+﻿using RCS.Core.Map;
+using RCS.Universal;
 using System;
 using System.Collections.Generic;
 
@@ -12,9 +13,9 @@ namespace RCS.Core.PathPlaning
     public class SerpentinePathPlanner
     {
         /// <summary>地图对象，用来获取行列数（Rows / Cols）。</summary>
-        private readonly Map.Map _map;
+        private readonly IMap _map;
 
-        public SerpentinePathPlanner(Map.Map map)
+        public SerpentinePathPlanner(IMap map)
         {
             _map = map;
         }

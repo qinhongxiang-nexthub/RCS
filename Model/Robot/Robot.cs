@@ -12,10 +12,29 @@ namespace RCS.Core.Robot
     /// - Update(dt) 每帧推进执行进度，并记录本帧运动增量（距离/角度）
     /// - 通过 GetTickReport() 上报本帧实际运动结果，用于外部更新世界位姿
     /// </summary>
-    public class Robot
+    public class Robot : IRobot
     {
         /// <summary>机器人唯一ID</summary>
         public Guid Id { get; } = Guid.NewGuid();
+
+        /// <summary>加速度补偿默认值（配置注入）</summary>
+        private readonly double _fallbackAcceleration;
+
+        /// <summary>
+        /// 构造函数：从配置注入物理参数。
+        /// </summary>
+        public Robot(
+            double maxSpeed = 1.5,
+            double defaultAcceleration = 0.5,
+            double maxAcceleration = 1.0,
+            double maxDeceleration = 1.5)
+        {
+            MaxSpeed = maxSpeed;
+            CurrentAcceleration = defaultAcceleration;
+            MaxAcceleration = maxAcceleration;
+            MaxDeceleration = maxDeceleration;
+            _fallbackAcceleration = defaultAcceleration;
+        }
 
         // =========================
         // 1) 当前命令
@@ -54,13 +73,13 @@ namespace RCS.Core.Robot
         public double CurrentAcceleration { get; set; } = 0.0;
 
         /// <summary>允许的最大加速度（m/s^2）</summary>
-        public double MaxAcceleration { get; set; } = 1.0;
+        public double MaxAcceleration { get; set; }
 
         /// <summary>允许的最大速度（m/s）</summary>
-        public double MaxSpeed { get; set; } = 1.5;
+        public double MaxSpeed { get; set; }
 
         /// <summary>允许的最大减速度（m/s^2），用于刹车距离估计</summary>
-        public double MaxDeceleration { get; set; } = 1.5;
+        public double MaxDeceleration { get; set; }
 
         // =========================
         // 4) 暂停/恢复
@@ -156,8 +175,8 @@ namespace RCS.Core.Robot
             if (CurrentAcceleration > 1e-6)
                 return;
 
-            // 默认给 0.5（但不超过 MaxAcceleration）
-            CurrentAcceleration = Math.Min(0.5, MaxAcceleration);
+            // 默认给配置值（但不超过 MaxAcceleration）
+            CurrentAcceleration = Math.Min(_fallbackAcceleration, MaxAcceleration);
         }
 
         /// <summary>
@@ -230,16 +249,22 @@ namespace RCS.Core.Robot
                 // --- 直线移动：不使用加速度（简单匀速） ---
                 if (!cmd.UseAcceleration)
                 {
-                    double step = cmd.Speed * dt;                           // 本帧最大可走距离
-                    double remain = cmd.TargetDistance - cmd.ExecutedDistance; // 剩余距离
-                    double move = Math.Min(step, remain);                   // 不超过剩余距离
+                    double step = cmd.Speed * dt;
+                    double remain = cmd.TargetDistance - cmd.ExecutedDistance;
+                    double move = Math.Min(step, remain);
 
                     cmd.ExecutedDistance += move;
                     _lastDeltaDistance += move;
 
-                    // 走满则完成
+                    // ★ 修复：匀速模式下同步更新 CurrentSpeed，供 UI 显示
+                    CurrentSpeed = cmd.Speed;
+
                     if (cmd.ExecutedDistance >= cmd.TargetDistance)
+                    {
                         cmd.IsCompleted = true;
+                        if (!cmd.KeepSpeedOnComplete)
+                            CurrentSpeed = 0;
+                    }
                 }
                 // --- 直线移动：使用加速度（带刹车控制）---
                 else
@@ -247,25 +272,20 @@ namespace RCS.Core.Robot
                     double remain = cmd.TargetDistance - cmd.ExecutedDistance;
                     if (remain <= 1e-4)
                     {
-                        // 距离已经基本到位：直接完成并停下
                         cmd.IsCompleted = true;
-                        CurrentSpeed = 0;
+                        if (!cmd.KeepSpeedOnComplete)
+                            CurrentSpeed = 0;
                         return;
                     }
 
-                    // 计算“刹车距离”：以最大减速度 aBrake 刹停需要的距离 dBrake = v^2/(2a)
                     double aBrake = Math.Max(1e-6, MaxDeceleration);
                     double dBrake = (CurrentSpeed * CurrentSpeed) / (2.0 * aBrake);
 
-                    // margin 是安全余量：让它稍微提前刹车，避免超调
                     const double margin = 1e-3;
-                    bool shouldBrake = dBrake + margin >= remain;
 
-                    // 决定本帧使用的加速度 a：
-                    // - shouldBrake 且速度几乎为0：这里反而用正加速度“起步”
-                    //   （避免陷入“该刹车但速度=0导致无法前进”的死逻辑）
-                    // - shouldBrake 且速度>0：使用负加速度（减速）
-                    // - 否则：正加速度加速
+                    // ★ 如果要保持速度，不触发刹车逻辑
+                    bool shouldBrake = !cmd.KeepSpeedOnComplete && (dBrake + margin >= remain);
+
                     double a;
                     if (shouldBrake && CurrentSpeed <= 1e-6)
                     {
@@ -274,7 +294,6 @@ namespace RCS.Core.Robot
                     }
                     else if (shouldBrake)
                     {
-                        // 计算“达到目标刚好停下”需要的减速度，限制在 MaxDeceleration 以内
                         double aNeed = (CurrentSpeed * CurrentSpeed) / (2.0 * Math.Max(remain, 1e-6));
                         double dec = Math.Min(aNeed, MaxDeceleration);
                         a = -dec;
@@ -285,48 +304,41 @@ namespace RCS.Core.Robot
                         a = acc;
                     }
 
-                    // 更新速度 v = v + a*dt，并裁剪到 [0, vMax]
                     CurrentSpeed += a * dt;
                     if (CurrentSpeed < 0) CurrentSpeed = 0;
 
                     double vMax = Math.Min(cmd.Speed, MaxSpeed);
                     if (CurrentSpeed > vMax) CurrentSpeed = vMax;
 
-                    // 用当前速度推进位置：step = v*dt，并截断到 remain
                     double step = CurrentSpeed * dt;
                     double move = Math.Min(step, remain);
 
                     cmd.ExecutedDistance += move;
                     _lastDeltaDistance += move;
 
-                    // 接近完成：标记完成并停下
                     if (cmd.ExecutedDistance >= cmd.TargetDistance - 1e-4)
                     {
                         cmd.IsCompleted = true;
-                        CurrentSpeed = 0;
+                        // ★ 保持速度时不清零，下一段直接衔接
+                        if (!cmd.KeepSpeedOnComplete)
+                            CurrentSpeed = 0;
                     }
                 }
             }
             else if (cmd.Type == RobotCommandType.Rotate)
             {
-                // 旋转时认为直线速度为0（防止同时“转+走”）
                 CurrentSpeed = 0;
 
-                // total：目标旋转角
-                // done：已旋转角
-                // remain：剩余角（可正可负）
                 double total = cmd.TargetAngle;
                 double done = cmd.ExecutedAngle;
                 double remain = total - done;
 
-                double stepAbs = cmd.Speed * dt; // 本帧最大可旋转角度（绝对值）
-                // rot：本帧实际旋转角，按 remain 方向旋转，不超过 stepAbs
+                double stepAbs = cmd.Speed * dt;
                 double rot = Math.Abs(remain) <= stepAbs ? remain : Math.Sign(remain) * stepAbs;
 
                 cmd.ExecutedAngle += rot;
                 _lastDeltaAngle += rot;
 
-                // 本帧能覆盖剩余则完成
                 if (Math.Abs(remain) <= stepAbs)
                     cmd.IsCompleted = true;
             }

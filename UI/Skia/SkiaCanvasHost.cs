@@ -15,7 +15,7 @@ namespace RCS.UI.Skia
 
         public SkiaSceneRenderer SceneRenderer { get; } = new SkiaSceneRenderer();
 
-        public RCS.Core.Map.Map Map { get; set; }
+        public RCS.Core.Map.IMap Map { get; set; }
 
         // 目标格子（Host -> Renderer）
         public GridPosition? TargetCell

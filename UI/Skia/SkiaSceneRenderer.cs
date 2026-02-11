@@ -16,7 +16,7 @@ namespace RCS.UI.Skia
         public IReadOnlyDictionary<Guid, IReadOnlyList<GridPosition>> PathsByRobot { get; set; }
 
         public void Render(SKCanvas canvas, SKImageInfo info,
-                           RCS.Core.Map.Map map,
+                           RCS.Core.Map.IMap map,
                            IReadOnlyList<RobotWorldStateDto> robots,
                            CoordinateTransformer transformer)
         {
@@ -78,7 +78,7 @@ namespace RCS.UI.Skia
             return new SKColor(r, g, b, 180);
         }
 
-        private void DrawGrid(SKCanvas canvas, RCS.Core.Map.Map map, CoordinateTransformer transformer)
+        private void DrawGrid(SKCanvas canvas, RCS.Core.Map.IMap map, CoordinateTransformer transformer)
         {
             double cellSize = transformer.CellSizeMeters;
 

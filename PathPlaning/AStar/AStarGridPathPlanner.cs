@@ -1,23 +1,36 @@
-﻿using RCS.Universal;
+﻿using RCS.Core.Map;
+using RCS.Universal;
 using System.Collections.Generic;
 
 namespace RCS.Core.PathPlaning
 {
     public class AStarGridPathPlanner : IGridPathPlanner
     {
-        private readonly Map.Map _map;
+        private readonly IMap _map;
         private readonly double _cellSizeMeters;
 
-        // 转弯惩罚：越大越倾向走“少转弯”的路径（但可能略变长）
+        // 转弯惩罚：越大越倾向走"少转弯"的路径（但可能略变长）
         private const double TurnPenalty = 0.3;
 
-        public AStarGridPathPlanner(Map.Map map, double cellSizeMeters)
+        public AStarGridPathPlanner(IMap map, double cellSizeMeters)
         {
             _map = map;
             _cellSizeMeters = cellSizeMeters;
         }
 
         public IReadOnlyList<GridPosition> FindPath(GridPosition start, GridPosition goal)
+        {
+            return FindPathInternal(start, goal, null);
+        }
+
+        public IReadOnlyList<GridPosition> FindPath(GridPosition start, GridPosition goal,
+            IReadOnlyDictionary<GridPosition, double> congestionWeights)
+        {
+            return FindPathInternal(start, goal, congestionWeights);
+        }
+
+        private IReadOnlyList<GridPosition> FindPathInternal(GridPosition start, GridPosition goal,
+            IReadOnlyDictionary<GridPosition, double> congestionWeights)
         {
             if (!_map.IsWalkable(start) || !_map.IsWalkable(goal))
                 return System.Array.Empty<GridPosition>();
@@ -51,7 +64,14 @@ namespace RCS.Core.PathPlaning
                 foreach (var neighbor in _map.GetNeighbors(current))
                 {
                     double turnCost = GetTurnCost(cameFrom, current, neighbor);
-                    double tentativeG = currentG + 1 + turnCost;
+
+                    // 拥堵代价：经过拥堵格子要付出额外成本，鼓励绕行
+                    double congestionCost = 0;
+                    if (congestionWeights != null &&
+                        congestionWeights.TryGetValue(neighbor, out var cw))
+                        congestionCost = cw;
+
+                    double tentativeG = currentG + 1 + turnCost + congestionCost;
 
                     if (!gScore.TryGetValue(neighbor, out var neighborG) || tentativeG < neighborG)
                     {

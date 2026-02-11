@@ -1,20 +1,33 @@
-﻿using RCS.Universal;
+﻿using RCS.Core.Map;
+using RCS.Universal;
 using System.Collections.Generic;
 
 namespace RCS.Core.PathPlaning
 {
     public class DijkstraGridPathPlanner : IGridPathPlanner
     {
-        private readonly Map.Map _map;
+        private readonly IMap _map;
         private readonly double _cellSizeMeters;
 
-        public DijkstraGridPathPlanner(Map.Map map, double cellSizeMeters)
+        public DijkstraGridPathPlanner(IMap map, double cellSizeMeters)
         {
             _map = map;
             _cellSizeMeters = cellSizeMeters;
         }
 
         public IReadOnlyList<GridPosition> FindPath(GridPosition start, GridPosition goal)
+        {
+            return FindPathInternal(start, goal, null);
+        }
+
+        public IReadOnlyList<GridPosition> FindPath(GridPosition start, GridPosition goal,
+            IReadOnlyDictionary<GridPosition, double> congestionWeights)
+        {
+            return FindPathInternal(start, goal, congestionWeights);
+        }
+
+        private IReadOnlyList<GridPosition> FindPathInternal(GridPosition start, GridPosition goal,
+            IReadOnlyDictionary<GridPosition, double> congestionWeights)
         {
             if (!_map.IsWalkable(start) || !_map.IsWalkable(goal))
                 return System.Array.Empty<GridPosition>();
@@ -44,8 +57,13 @@ namespace RCS.Core.PathPlaning
 
                 foreach (var neighbor in _map.GetNeighbors(current))
                 {
-                    // 四连通，每步代价=1（也可扩展成地图成本）
-                    double tentativeG = currentG + 1;
+                    // 四连通，每步代价=1 + 拥堵代价
+                    double congestionCost = 0;
+                    if (congestionWeights != null &&
+                        congestionWeights.TryGetValue(neighbor, out var cw))
+                        congestionCost = cw;
+
+                    double tentativeG = currentG + 1 + congestionCost;
 
                     if (!gScore.TryGetValue(neighbor, out var neighborG) || tentativeG < neighborG)
                     {

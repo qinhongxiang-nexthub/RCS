@@ -1,4 +1,5 @@
-﻿using RCS.Core.PathPlaning;
+﻿using RCS.Core.Map;
+using RCS.Core.PathPlaning;
 using RCS.Core.Rcs.Messages;
 using RCS.Core.Robot;
 using RCS.Universal;
@@ -17,14 +18,14 @@ namespace RCS.Core.Rcs
         // =========================
 
         /// <summary>地图对象（行列、尺寸等）。</summary>
-        public Map.Map Map { get; }
+        public IMap Map { get; }
 
         /// <summary>
         /// 场景中所有机器人（底层执行体）。
         /// 这是“控制执行层”：命令队列、速度、加速度、Update(dt) 都在 Robot 内部。
         /// Key: Robot.Id
         /// </summary>
-        public Dictionary<Guid, Robot.Robot> Robots { get; } = new();
+        public Dictionary<Guid, IRobot> Robots { get; } = new();
 
         /// <summary>
         /// 每个机器人的“世界状态”（给 UI 看的状态与位姿）。
@@ -38,6 +39,12 @@ namespace RCS.Core.Rcs
         /// 消息总线：负责把 WorldStateUpdated 等消息发布给 UI 层。
         /// </summary>
         private readonly IRcsMessageBus _bus;
+
+        /// <summary>全局同步锁：所有读写 Robots/WorldStates 等字典的操作必须持有此锁。</summary>
+        private readonly object _lock = new object();
+
+        /// <summary>全局配置对象：所有参数集中管理。</summary>
+        public RcsConfig Config { get; }
 
         // =========================
         // 2) 自动任务（per-robot 队列）
@@ -68,7 +75,7 @@ namespace RCS.Core.Rcs
         // =========================
 
         /// <summary>机器人半径（米），用于边界裁剪（防止出界）。</summary>
-        private readonly double _robotRadiusMeters = 0.22;
+        private readonly double _robotRadiusMeters;
 
         /// <summary>蛇形路径规划器：用来生成覆盖式清扫路径等。</summary>
         private readonly SerpentinePathPlanner _serpentinePlanner;
@@ -86,9 +93,9 @@ namespace RCS.Core.Rcs
         private GridPosition? _pendingPathFindingTarget;
 
         /// <summary>默认线加速度（m/s²）。</summary>
-        private double _defaultAcceleration = 0.5;
+        private readonly double _defaultAcceleration;
 
-        private readonly double _cellSizeMeters = 0.55;
+        private readonly double _cellSizeMeters;
 
         /// <summary>
         /// 每个机器人最近一帧（tick）的执行报告：增量位移/旋转/完成命令数等。
@@ -100,7 +107,7 @@ namespace RCS.Core.Rcs
         /// 目标速度上限（m/s），作为 MoveStraight 的 vMax。
         /// 注意：robot 会做加速过程，但上限不超过这个值。
         /// </summary>
-        private double _speedLimit = 1.5;
+        private double _speedLimit;
 
         /// <summary>
         /// 修改 SpeedLimit 时，同时把所有 robot.MaxSpeed 更新掉（即时生效）。
@@ -110,12 +117,15 @@ namespace RCS.Core.Rcs
             get => _speedLimit;
             set
             {
-                double newLimit = Math.Max(0, value);
-                _speedLimit = newLimit;
-
-                foreach (var robot in Robots.Values)
+                lock (_lock)
                 {
-                    robot.MaxSpeed = newLimit;
+                    double newLimit = Math.Max(0, value);
+                    _speedLimit = newLimit;
+
+                    foreach (var robot in Robots.Values)
+                    {
+                        robot.MaxSpeed = newLimit;
+                    }
                 }
             }
         }
@@ -149,19 +159,23 @@ namespace RCS.Core.Rcs
         /// - 保存 Map/Bus
         /// - 初始化规划器（蛇形、A*、Dijkstra）
         /// </summary>
-        public Rcs(Map.Map map, IRcsMessageBus bus)
+        public Rcs(IMap map, IRcsMessageBus bus, RcsConfig config = null)
         {
+            Config = config ?? new RcsConfig();
             Map = map;
             _bus = bus;
 
+            _cellSizeMeters = Config.CellSizeMeters;
+            _robotRadiusMeters = Config.RobotRadiusMeters;
+            _defaultAcceleration = Config.DefaultAcceleration;
+            _speedLimit = Config.DefaultSpeedLimit;
+
             _serpentinePlanner = new SerpentinePathPlanner(map);
 
-            // cellSize：规划器使用的网格尺寸（米/格）
-            double cellSize = 0.55;
-            _aStarPlanner = new AStarGridPathPlanner(map, cellSize);
-            _dijkstraPlanner = new DijkstraGridPathPlanner(map, cellSize);
+            _aStarPlanner = PathPlannerFactory.Create(PathAlgorithm.AStar, map, _cellSizeMeters);
+            _dijkstraPlanner = PathPlannerFactory.Create(PathAlgorithm.Dijkstra, map, _cellSizeMeters);
 
-            _traffic = new TrafficController(map, cellSize, _aStarPlanner, _dijkstraPlanner, lookahead: 5);
+            _traffic = new TrafficController(map, _cellSizeMeters, _aStarPlanner, _dijkstraPlanner, lookahead: Config.Lookahead);
         }
 
         /// <summary>
@@ -172,26 +186,32 @@ namespace RCS.Core.Rcs
         /// </summary>
         public Guid AddRobot(WorldPosition initialPose)
         {
-            var robot = new Robot.Robot
+            lock (_lock)
             {
-                MaxSpeed = _speedLimit,
-                CurrentSpeed = 0.0,
-                CurrentAcceleration = _defaultAcceleration
-            };
+                var robot = new Robot.Robot(
+                    Config.DefaultSpeedLimit,
+                    _defaultAcceleration,
+                    Config.MaxAcceleration,
+                    Config.MaxDeceleration
+                )
+                {
+                    CurrentSpeed = 0.0
+                };
 
-            Robots.Add(robot.Id, robot);
+                Robots.Add(robot.Id, robot);
 
-            WorldStates.Add(robot.Id, new RobotWorldState
-            {
-                RobotId = robot.Id,
-                Pose = initialPose,
-                State = RobotRunState.Running,
-                Mode = ControlMode.Manual
-            });
+                WorldStates.Add(robot.Id, new RobotWorldState
+                {
+                    RobotId = robot.Id,
+                    Pose = initialPose,
+                    State = RobotRunState.Running,
+                    Mode = ControlMode.Manual
+                });
 
-            _pendingAutoTasksByRobot[robot.Id] = new Queue<RcsTaskType>();
+                _pendingAutoTasksByRobot[robot.Id] = new Queue<RcsTaskType>();
 
-            return robot.Id;
+                return robot.Id;
+            }
         }
 
         /// <summary>
@@ -201,19 +221,22 @@ namespace RCS.Core.Rcs
         /// </summary>
         public bool RemoveRobot(Guid robotId)
         {
-            StopRobot(robotId);
+            lock (_lock)
+            {
+                StopRobotInternal(robotId);
 
-            _traffic.RemoveRobot(robotId);
+                _traffic.RemoveRobot(robotId);
 
-            Robots.Remove(robotId);
-            WorldStates.Remove(robotId);
-            CurrentTasks.Remove(robotId);
-            TaskStatuses.Remove(robotId);
-            LastTickReports.Remove(robotId);
+                Robots.Remove(robotId);
+                WorldStates.Remove(robotId);
+                CurrentTasks.Remove(robotId);
+                TaskStatuses.Remove(robotId);
+                LastTickReports.Remove(robotId);
 
-            _pendingAutoTasksByRobot.Remove(robotId);
+                _pendingAutoTasksByRobot.Remove(robotId);
 
-            return true;
+                return true;
+            }
         }
 
         // =========================
@@ -228,6 +251,14 @@ namespace RCS.Core.Rcs
         /// - Auto：允许 ProcessAutoTasks 出队任务并执行；可把 Idle 切回 Running
         /// </summary>
         public void SetControlMode(Guid robotId, ControlMode mode)
+        {
+            lock (_lock)
+            {
+                SetControlModeInternal(robotId, mode);
+            }
+        }
+
+        private void SetControlModeInternal(Guid robotId, ControlMode mode)
         {
             if (!WorldStates.TryGetValue(robotId, out var ws))
                 return;
@@ -270,16 +301,19 @@ namespace RCS.Core.Rcs
         /// </summary>
         public void RequestAutoTask(Guid robotId, RcsTaskType taskType)
         {
-            if (taskType == RcsTaskType.None)
-                return;
-
-            if (!_pendingAutoTasksByRobot.TryGetValue(robotId, out var queue))
+            lock (_lock)
             {
-                queue = new Queue<RcsTaskType>();
-                _pendingAutoTasksByRobot[robotId] = queue;
-            }
+                if (taskType == RcsTaskType.None)
+                    return;
 
-            queue.Enqueue(taskType);
+                if (!_pendingAutoTasksByRobot.TryGetValue(robotId, out var queue))
+                {
+                    queue = new Queue<RcsTaskType>();
+                    _pendingAutoTasksByRobot[robotId] = queue;
+                }
+
+                queue.Enqueue(taskType);
+            }
         }
 
         /// <summary>
@@ -287,7 +321,10 @@ namespace RCS.Core.Rcs
         /// </summary>
         public void SetPathFindingTarget(GridPosition target)
         {
-            _pendingPathFindingTarget = target;
+            lock (_lock)
+            {
+                _pendingPathFindingTarget = target;
+            }
         }
 
         // =========================
@@ -367,16 +404,19 @@ namespace RCS.Core.Rcs
         /// </summary>
         public void Update(double dt)
         {
-            if (IsPaused)
+            lock (_lock)
             {
+                if (IsPaused)
+                {
+                    PublishWorldState();
+                    return;
+                }
+
+                _traffic.Tick(WorldStates, Robots, SpeedLimit, rotateSpeed: Config.DefaultRotateSpeed);
+
+                StepAllRobots(dt);
                 PublishWorldState();
-                return;
             }
-
-            _traffic.Tick(WorldStates, Robots, SpeedLimit, rotateSpeed: Math.PI / 2);
-
-            StepAllRobots(dt);
-            PublishWorldState();
         }
 
         // =========================
@@ -488,16 +528,18 @@ namespace RCS.Core.Rcs
         /// </summary>
         public void ManualControl(Guid robotId, ManualCommand cmd)
         {
-            if (!WorldStates.TryGetValue(robotId, out var ws) || ws.Mode != ControlMode.Manual)
-                return;
-
-            if (!Robots.TryGetValue(robotId, out var robot))
-                return;
-
-            double rotateSpeed = Math.PI / 2;
-
-            switch (cmd)
+            lock (_lock)
             {
+                if (!WorldStates.TryGetValue(robotId, out var ws) || ws.Mode != ControlMode.Manual)
+                    return;
+
+                if (!Robots.TryGetValue(robotId, out var robot))
+                    return;
+
+                double rotateSpeed = Config.DefaultRotateSpeed;
+
+                switch (cmd)
+                {
                 case ManualCommand.Forward:
                     robot.ForceCommand(new RobotCommand
                     {
@@ -525,6 +567,7 @@ namespace RCS.Core.Rcs
                         Speed = rotateSpeed
                     });
                     break;
+                }
             }
         }
 
@@ -537,13 +580,15 @@ namespace RCS.Core.Rcs
         /// </summary>
         public void ManualControl(Guid robotId, ManualCommandWithParam cmd)
         {
-            if (!WorldStates.TryGetValue(robotId, out var ws) || ws.Mode != ControlMode.Manual)
-                return;
+            lock (_lock)
+            {
+                if (!WorldStates.TryGetValue(robotId, out var ws) || ws.Mode != ControlMode.Manual)
+                    return;
 
-            if (!Robots.TryGetValue(robotId, out var robot))
-                return;
+                if (!Robots.TryGetValue(robotId, out var robot))
+                    return;
 
-            double rotateSpeed = Math.PI / 2;
+                double rotateSpeed = Config.DefaultRotateSpeed;
 
             switch (cmd.Command)
             {
@@ -596,6 +641,7 @@ namespace RCS.Core.Rcs
                         });
                         break;
                     }
+                }
             }
         }
 
@@ -607,6 +653,14 @@ namespace RCS.Core.Rcs
         /// - CurrentTasks 标记为 None
         /// </summary>
         public void StopRobot(Guid robotId)
+        {
+            lock (_lock)
+            {
+                StopRobotInternal(robotId);
+            }
+        }
+
+        private void StopRobotInternal(Guid robotId)
         {
             if (!Robots.TryGetValue(robotId, out var robot))
                 return;
@@ -631,15 +685,18 @@ namespace RCS.Core.Rcs
         /// </summary>
         public void PauseAllRobots()
         {
-            IsPaused = true;
-            foreach (var robot in Robots.Values)
+            lock (_lock)
             {
-                robot.Pause();
-            }
+                IsPaused = true;
+                foreach (var robot in Robots.Values)
+                {
+                    robot.Pause();
+                }
 
-            foreach (var ws in WorldStates.Values)
-            {
-                ws.State = RobotRunState.Paused;
+                foreach (var ws in WorldStates.Values)
+                {
+                    ws.State = RobotRunState.Paused;
+                }
             }
         }
 
@@ -651,24 +708,29 @@ namespace RCS.Core.Rcs
         /// </summary>
         public void StartAllRobots(double acceleration)
         {
-            IsPaused = false;
-            foreach (var robot in Robots.Values)
+            lock (_lock)
             {
-                robot.Resume(acceleration);
-            }
+                IsPaused = false;
+                foreach (var robot in Robots.Values)
+                {
+                    robot.Resume(acceleration);
+                }
 
-            foreach (var ws in WorldStates.Values)
-            {
-                if (ws.State == RobotRunState.Paused)
-                    ws.State = RobotRunState.Running;
+                foreach (var ws in WorldStates.Values)
+                {
+                    if (ws.State == RobotRunState.Paused)
+                        ws.State = RobotRunState.Running;
+                }
             }
         }
 
         public void SerpentineMove(Guid robotId)
         {
-            if (!Robots.TryGetValue(robotId, out var robot) ||
-                !WorldStates.TryGetValue(robotId, out var ws))
-                return;
+            lock (_lock)
+            {
+                if (!Robots.TryGetValue(robotId, out var robot) ||
+                    !WorldStates.TryGetValue(robotId, out var ws))
+                    return;
 
             robot.ClearCommands();
 
@@ -694,8 +756,54 @@ namespace RCS.Core.Rcs
 
             _traffic.SetRobotPath(robotId, path);
 
-            ws.State = RobotRunState.Running;
-            CurrentTasks[robotId] = RcsTaskType.Serpentine;
+                ws.State = RobotRunState.Running;
+                CurrentTasks[robotId] = RcsTaskType.Serpentine;
+            }
+        }
+
+        // =========================
+        // 12) 线程安全辅助方法
+        // =========================
+
+        /// <summary>返回所有机器人 ID 的快照（线程安全）</summary>
+        public List<Guid> GetRobotIds()
+        {
+            lock (_lock) { return Robots.Keys.ToList(); }
+        }
+
+        /// <summary>线程安全地查找机器人</summary>
+        public bool TryGetRobot(Guid id, out IRobot robot)
+        {
+            lock (_lock) { return Robots.TryGetValue(id, out robot); }
+        }
+
+        /// <summary>线程安全地查找世界状态</summary>
+        public bool TryGetWorldState(Guid id, out RobotWorldState ws)
+        {
+            lock (_lock) { return WorldStates.TryGetValue(id, out ws); }
+        }
+
+        /// <summary>调整机器人加速度（线程安全）</summary>
+        public void AdjustRobotAcceleration(Guid id, double delta)
+        {
+            lock (_lock)
+            {
+                if (Robots.TryGetValue(id, out var robot))
+                    robot.CurrentAcceleration += delta;
+            }
+        }
+
+        /// <summary>为所有机器人分配随机目标并开始移动（线程安全）</summary>
+        public void StartRandomMoveAll(PathAlgorithm algorithm)
+        {
+            lock (_lock)
+            {
+                var ids = Robots.Keys.ToList();
+                foreach (var robotId in ids)
+                    SetControlModeInternal(robotId, ControlMode.Auto);
+
+                _traffic.AssignRandomGoalsToAll(ids, WorldStates, algorithm);
+            }
         }
     }
 }

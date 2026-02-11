@@ -83,11 +83,14 @@
     <Compile Include="PathPlaning\Common\MinPriorityQueue.cs" />
     <Compile Include="PathPlaning\Dijkstra\DijkstraGridPathPlanner.cs" />
     <Compile Include="PathPlaning\Common\IGridPathPlanner.cs" />
+    <Compile Include="PathPlaning\Common\PathAlgorithm.cs" />
+    <Compile Include="PathPlaning\Common\PathPlannerFactory.cs" />
     <Compile Include="Universal method\CoordinateTransformer.cs" />
     <Compile Include="Universal method\GridPosition.cs" />
     <Compile Include="Universal method\MovementLimiter.cs" />
     <Compile Include="Universal method\Point.cs" />
     <Compile Include="Universal method\WorldPosition.cs" />
+    <Compile Include="Model\Map\IMap.cs" />
     <Compile Include="Model\Map\Map.cs" />
     <Compile Include="Model\Map\MapCell.cs" />
     <Compile Include="CommandEngine\Engine\ControlMode.cs" />
@@ -99,10 +102,12 @@
     <Compile Include="CommandEngine\Messaging\Messages\RobotWorldStateDto.cs" />
     <Compile Include="CommandEngine\Messaging\Messages\WorldStateSnapshotMessage.cs" />
     <Compile Include="CommandEngine\Engine\Rcs.cs" />
+    <Compile Include="CommandEngine\RcsConfig.cs" />
     <Compile Include="CommandEngine\Simulation\RcsSimulationLoop.cs" />
     <Compile Include="CommandEngine\Engine\RobotRunState.cs" />
     <Compile Include="CommandEngine\Engine\RobotWorldState.cs" />
     <Compile Include="PathPlaning\Serpentine\SerpentinePathPlanner.cs" />
+    <Compile Include="Model\Robot\IRobot.cs" />
     <Compile Include="Model\Robot\Robot.cs" />
     <Compile Include="Model\Robot\RobotCommand.cs" />
     <Compile Include="Model\Robot\RobotCommandType.cs" />
@@ -115,6 +120,9 @@
     </Compile>
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="UI\Controllers\UIStateManager.cs" />
+    <Compile Include="UI\Controllers\CanvasController.cs" />
+    <Compile Include="UI\Controllers\RobotPanelController.cs" />
     <Compile Include="UI\Skia\ISkiaSceneRenderer.cs" />
     <Compile Include="UI\Skia\SkiaCanvasHost.cs">
       <SubType>Component</SubType>

@@ -25,7 +25,7 @@ namespace RCS.Core.Rcs
         private volatile bool _paused;
 
         // 每次循环末尾 sleep 的毫秒数（模拟固定 tick 间隔/降低CPU占用）
-        private const int SimulationIntervalMs = 10;
+        private readonly int _simulationIntervalMs;
 
         // 指标数据会在仿真线程写、其他线程读；用锁保护统计窗口内的数据一致性
         private readonly object _metricsLock = new();
@@ -62,6 +62,7 @@ namespace RCS.Core.Rcs
         {
             // 记录外部传入的仿真主体
             _rcs = rcs;
+            _simulationIntervalMs = rcs.Config.SimulationIntervalMs;
 
             // 创建线程并指定入口方法 Run
             _thread = new Thread(Run)
@@ -116,7 +117,7 @@ namespace RCS.Core.Rcs
                 if (_paused)
                 {
                     last = DateTime.Now;
-                    Thread.Sleep(SimulationIntervalMs);
+                    Thread.Sleep(_simulationIntervalMs);
                     continue;
                 }
 
@@ -129,11 +130,18 @@ namespace RCS.Core.Rcs
                 UpdateMetrics(dt);
 
                 // 推进仿真：把 dt 传给 RCS 逻辑，让它按真实时间间隔演进
-                _rcs.Update(dt);
+                try
+                {
+                    _rcs.Update(dt);
+                }
+                catch (Exception)
+                {
+                    // 防止仿真异常导致线程崩溃，循环继续
+                }
 
                 // 控制循环节奏：每次 tick 休眠一小段时间
                 // 注意：这不是硬实时，实际 dt 会受系统调度影响。
-                Thread.Sleep(SimulationIntervalMs);
+                Thread.Sleep(_simulationIntervalMs);
             }
         }
 

@@ -60,6 +60,9 @@
         private System.Windows.Forms.TextBox txtRobotY;
         private System.Windows.Forms.Button btnAddRobot;
         private System.Windows.Forms.Button btnRemoveRobot;
+        private System.Windows.Forms.Label lblBatchCount;
+        private System.Windows.Forms.TextBox txtBatchCount;
+        private System.Windows.Forms.Button btnBatchAddRobots;
 
         // ===== 新增：右侧 Split + 机器人列表侧栏 =====
         private System.Windows.Forms.SplitContainer splitRight;
@@ -71,6 +74,8 @@
 
         private System.Windows.Forms.ListView lvRobotIds;
         private System.Windows.Forms.ColumnHeader colRobotId;
+        private System.Windows.Forms.ColumnHeader colCompletedTasks;
+        private System.Windows.Forms.Label lblThroughput;
 
         private System.Windows.Forms.GroupBox grpRobotStatus;
         private System.Windows.Forms.ListView lvRobotStatus;
@@ -133,6 +138,9 @@
             this.lblRobotY = new System.Windows.Forms.Label();
             this.txtRobotY = new System.Windows.Forms.TextBox();
             this.btnAddRobot = new System.Windows.Forms.Button();
+            this.lblBatchCount = new System.Windows.Forms.Label();
+            this.txtBatchCount = new System.Windows.Forms.TextBox();
+            this.btnBatchAddRobots = new System.Windows.Forms.Button();
             this.btnRemoveRobot = new System.Windows.Forms.Button();
             this.lblPose = new System.Windows.Forms.Label();
             this.lblStatus = new System.Windows.Forms.Label();
@@ -145,6 +153,8 @@
             this.lblSelectedRobotId = new System.Windows.Forms.Label();
             this.lvRobotIds = new System.Windows.Forms.ListView();
             this.colRobotId = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.colCompletedTasks = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
+            this.lblThroughput = new System.Windows.Forms.Label();
             this.grpRobotStatus = new System.Windows.Forms.GroupBox();
             this.lvRobotStatus = new System.Windows.Forms.ListView();
             this.colRobotStatusKey = ((System.Windows.Forms.ColumnHeader)(new System.Windows.Forms.ColumnHeader()));
@@ -620,7 +630,7 @@
             this.grpRobots.Location = new System.Drawing.Point(3, 552);
             this.grpRobots.Name = "grpRobots";
             this.grpRobots.Padding = new System.Windows.Forms.Padding(10);
-            this.grpRobots.Size = new System.Drawing.Size(352, 119);
+            this.grpRobots.Size = new System.Drawing.Size(352, 163);
             this.grpRobots.TabIndex = 5;
             this.grpRobots.TabStop = false;
             this.grpRobots.Text = "机器人管理";
@@ -639,13 +649,17 @@
             this.tlpRobots.Controls.Add(this.txtRobotY, 3, 0);
             this.tlpRobots.Controls.Add(this.btnAddRobot, 0, 1);
             this.tlpRobots.Controls.Add(this.btnRemoveRobot, 2, 1);
+            this.tlpRobots.Controls.Add(this.lblBatchCount, 0, 2);
+            this.tlpRobots.Controls.Add(this.txtBatchCount, 1, 2);
+            this.tlpRobots.Controls.Add(this.btnBatchAddRobots, 2, 2);
             this.tlpRobots.Dock = System.Windows.Forms.DockStyle.Top;
             this.tlpRobots.Location = new System.Drawing.Point(10, 31);
             this.tlpRobots.Name = "tlpRobots";
-            this.tlpRobots.RowCount = 2;
+            this.tlpRobots.RowCount = 3;
             this.tlpRobots.RowStyles.Add(new System.Windows.Forms.RowStyle());
             this.tlpRobots.RowStyles.Add(new System.Windows.Forms.RowStyle());
-            this.tlpRobots.Size = new System.Drawing.Size(332, 78);
+            this.tlpRobots.RowStyles.Add(new System.Windows.Forms.RowStyle());
+            this.tlpRobots.Size = new System.Drawing.Size(332, 122);
             this.tlpRobots.TabIndex = 0;
             // 
             // lblRobotX
@@ -709,6 +723,38 @@
             this.btnRemoveRobot.Text = "删除机器人";
             this.btnRemoveRobot.UseVisualStyleBackColor = true;
             this.btnRemoveRobot.Click += new System.EventHandler(this.btnRemoveRobot_Click);
+            // 
+            // lblBatchCount
+            // 
+            this.lblBatchCount.AutoSize = true;
+            this.lblBatchCount.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.lblBatchCount.Location = new System.Drawing.Point(3, 78);
+            this.lblBatchCount.Name = "lblBatchCount";
+            this.lblBatchCount.Size = new System.Drawing.Size(22, 38);
+            this.lblBatchCount.TabIndex = 6;
+            this.lblBatchCount.Text = "N";
+            this.lblBatchCount.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
+            // 
+            // txtBatchCount
+            // 
+            this.txtBatchCount.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.txtBatchCount.Location = new System.Drawing.Point(31, 81);
+            this.txtBatchCount.Name = "txtBatchCount";
+            this.txtBatchCount.Size = new System.Drawing.Size(132, 28);
+            this.txtBatchCount.TabIndex = 7;
+            this.txtBatchCount.Text = "30";
+            // 
+            // btnBatchAddRobots
+            // 
+            this.tlpRobots.SetColumnSpan(this.btnBatchAddRobots, 2);
+            this.btnBatchAddRobots.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.btnBatchAddRobots.Location = new System.Drawing.Point(169, 81);
+            this.btnBatchAddRobots.Name = "btnBatchAddRobots";
+            this.btnBatchAddRobots.Size = new System.Drawing.Size(160, 38);
+            this.btnBatchAddRobots.TabIndex = 8;
+            this.btnBatchAddRobots.Text = "批量添加";
+            this.btnBatchAddRobots.UseVisualStyleBackColor = true;
+            this.btnBatchAddRobots.Click += new System.EventHandler(this.btnBatchAddRobots_Click);
             // 
             // lblPose
             // 
@@ -786,13 +832,15 @@
             this.tlpRobotRight.ColumnStyles.Add(new System.Windows.Forms.ColumnStyle(System.Windows.Forms.SizeType.Percent, 100F));
             this.tlpRobotRight.Controls.Add(this.grpSelectedRobot, 0, 0);
             this.tlpRobotRight.Controls.Add(this.lvRobotIds, 0, 1);
-            this.tlpRobotRight.Controls.Add(this.grpRobotStatus, 0, 2);
+            this.tlpRobotRight.Controls.Add(this.lblThroughput, 0, 2);
+            this.tlpRobotRight.Controls.Add(this.grpRobotStatus, 0, 3);
             this.tlpRobotRight.Dock = System.Windows.Forms.DockStyle.Fill;
             this.tlpRobotRight.Location = new System.Drawing.Point(10, 31);
             this.tlpRobotRight.Name = "tlpRobotRight";
-            this.tlpRobotRight.RowCount = 3;
+            this.tlpRobotRight.RowCount = 4;
             this.tlpRobotRight.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 70F));
             this.tlpRobotRight.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 35F));
+            this.tlpRobotRight.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Absolute, 30F));
             this.tlpRobotRight.RowStyles.Add(new System.Windows.Forms.RowStyle(System.Windows.Forms.SizeType.Percent, 65F));
             this.tlpRobotRight.Size = new System.Drawing.Size(656, 859);
             this.tlpRobotRight.TabIndex = 0;
@@ -822,7 +870,8 @@
             // lvRobotIds
             // 
             this.lvRobotIds.Columns.AddRange(new System.Windows.Forms.ColumnHeader[] {
-            this.colRobotId});
+            this.colRobotId,
+            this.colCompletedTasks});
             this.lvRobotIds.Dock = System.Windows.Forms.DockStyle.Fill;
             this.lvRobotIds.FullRowSelect = true;
             this.lvRobotIds.GridLines = true;
@@ -840,6 +889,22 @@
             // 
             this.colRobotId.Text = "RobotId";
             this.colRobotId.Width = 240;
+            // 
+            // colCompletedTasks
+            // 
+            this.colCompletedTasks.Text = "已完成";
+            this.colCompletedTasks.Width = 80;
+            // 
+            // lblThroughput
+            // 
+            this.lblThroughput.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.lblThroughput.Font = new System.Drawing.Font("微软雅黑", 10F, System.Drawing.FontStyle.Bold);
+            this.lblThroughput.Location = new System.Drawing.Point(3, 340);
+            this.lblThroughput.Name = "lblThroughput";
+            this.lblThroughput.Size = new System.Drawing.Size(650, 30);
+            this.lblThroughput.TabIndex = 3;
+            this.lblThroughput.Text = "总产能: 0 任务 | 0.0 任务/小时";
+            this.lblThroughput.TextAlign = System.Drawing.ContentAlignment.MiddleLeft;
             // 
             // grpRobotStatus
             // 

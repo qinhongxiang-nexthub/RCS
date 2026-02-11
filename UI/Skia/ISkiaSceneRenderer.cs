@@ -8,7 +8,7 @@ namespace RCS.UI.Skia
     public interface ISkiaSceneRenderer
     {
         void Render(SKCanvas canvas, SKImageInfo info,
-                    RCS.Core.Map.Map map,
+                    RCS.Core.Map.IMap map,
                     IReadOnlyList<RobotWorldStateDto> robots,
                     CoordinateTransformer transformer);
     }

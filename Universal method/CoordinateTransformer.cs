@@ -4,7 +4,12 @@ namespace RCS.Universal
 {
     public class CoordinateTransformer
     {
-        public double CellSizeMeters { get; set; } = 0.55;
+        public double CellSizeMeters { get; set; }
+
+        public CoordinateTransformer(double cellSizeMeters = 0.55)
+        {
+            CellSizeMeters = cellSizeMeters;
+        }
 
         /// <summary>基础缩放（由 UpdateCanvasTransform 计算，保证网格能铺满画布）</summary>
         public double BaseScale { get; set; } = 50.0;
